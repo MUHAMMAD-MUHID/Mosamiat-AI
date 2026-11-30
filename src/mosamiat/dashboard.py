@@ -43,12 +43,13 @@ class Outlook:
     report: str
     report_issued: pd.Timestamp | None
     bulletin_status: str
+    report_verified: pd.Timestamp | None = None
 
 
 def read_outlook(path: Path, city: City) -> Outlook:
     uri = path.resolve().as_uri() + "?mode=ro"
     verified = f"""WITH verified AS (
-        SELECT b.content, b.has_report, r.payload,
+        SELECT r.run_id, b.content, b.has_report, r.payload,
                json_extract(r.payload, '$.issued_at_utc') AS issued_at_utc,
                coalesce(min(CASE WHEN e.status IN ('forecast_completed', 'verified') THEN e.at_utc END),
                         max(e.at_utc)) AS verified_at,
@@ -78,7 +79,9 @@ def read_outlook(path: Path, city: City) -> Outlook:
         payload = json.loads(entry[0])
         bulletin = json.loads(entry[1]) if entry[1] else None
         report_row = db.execute(
-            verified + "SELECT content FROM verified WHERE has_report=1 AND issued_at_utc<=? "
+            verified + "SELECT content, (SELECT min(at_utc) FROM events e "
+            "WHERE e.run_id=verified.run_id AND e.status='bulletin_verified') "
+            "FROM verified WHERE has_report=1 AND issued_at_utc<=? "
             "ORDER BY issued_at_utc DESC LIMIT 1",
             (city.city_id, payload["issued_at_utc"]),
         ).fetchone()
@@ -99,6 +102,9 @@ def read_outlook(path: Path, city: City) -> Outlook:
         report.get("report", ""),
         pd.Timestamp(report["issued_at_utc"]).tz_convert(city.timezone) if report else None,
         entry[3],
+        pd.Timestamp(report_row[1]).tz_convert(city.timezone)
+        if report_row and report_row[1]
+        else None,
     )
 
 

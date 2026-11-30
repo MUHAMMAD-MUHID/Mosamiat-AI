@@ -1,11 +1,34 @@
 [client]
-toolbarMode = "minimal"
+toolbarMode = "viewer"
+
+[server]
+enableStaticServing = true
 
 [theme]
-base = "light"
-primaryColor = "#2158aa"
-backgroundColor = "#f6f7f9"
-secondaryBackgroundColor = "#edf1f6"
-textColor = "#192d44"
-borderColor = "#d8e0e9"
-baseRadius = "medium"
+base = "dark"
+font = "Inter"
+headingFontWeights = [700, 680, 650, 650, 650, 650]
+baseRadius = "1rem"
+buttonRadius = "0.7rem"
+showWidgetBorder = true
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/inter-latin.woff2"
+weight = "100 900"
+
+[theme.dark]
+primaryColor = "#22D3EE"
+backgroundColor = "#070B14"
+secondaryBackgroundColor = "#0F1629"
+textColor = "#EDF4FF"
+borderColor = "#1F2A44"
+dataframeHeaderBackgroundColor = "#182741"
+
+[theme.light]
+primaryColor = "#00667B"
+backgroundColor = "#F5F7FF"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#17293f"
+borderColor = "#cad8ea"
+dataframeHeaderBackgroundColor = "#FFFFFF"

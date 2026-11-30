@@ -26,7 +26,13 @@ mosamiat-lstm = "mosamiat.modeling.deep_learning:main"
 mosamiat-forecast = "mosamiat.agents.graph:main"
 
 [project.optional-dependencies]
-dashboard = ["streamlit>=1.52,<2", "python-dotenv>=1,<2"]
+dashboard = [
+    "streamlit>=1.60,<2",
+    # Streamlit 1.60's gzip wrapper expects Starlette's pre-1.8 response order.
+    "starlette>=1.7,<1.8",
+    "python-dotenv>=1,<2",
+    "reportlab>=4,<5",
+]
 agents = ["langgraph>=1,<2", "requests>=2.32,<3"]
 deep-learning = ["torch>=2.6,<3"]
 analysis = [
@@ -46,6 +52,7 @@ modeling = [
 ]
 
 [dependency-groups]
+dashboard-runtime = ["mosamiat[dashboard]"]
 dev = [
     "pytest>=8,<10",
     "ruff>=0.11,<1",
@@ -53,6 +60,7 @@ dev = [
 
 [tool.uv]
 cache-dir = ".cache/uv"
+default-groups = ["dev", "dashboard-runtime"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

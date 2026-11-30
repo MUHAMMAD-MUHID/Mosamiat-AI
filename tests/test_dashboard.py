@@ -22,6 +22,17 @@ def app_test():
     streamlit.cache_data.clear()
 
 
+def test_dashboard_server_serves_favicon():
+    streamlit = pytest.importorskip("streamlit")
+    testing = pytest.importorskip("starlette.testclient")
+    with testing.TestClient(streamlit.App("streamlit_app.py")) as browser:
+        for encoding in ("gzip", "identity"):
+            response = browser.get("/favicon.png", headers={"Accept-Encoding": encoding})
+            assert response.status_code == 200, encoding
+            assert response.headers["content-type"] == "image/png"
+            assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
 def issue(ledger, hour, *, completed=True):
     data = payload(f"2026-11-24T{hour}:00Z") | {"city_id": CITY.city_id}
     ledger.prepare(data)
@@ -65,7 +76,9 @@ def test_outlook_uses_verified_forecast_before_bulletin_and_after_retraining_fai
 
 
 @pytest.mark.parametrize("event", [None, "bulletin_failed", "node_failed"])
-def test_bulletin_tab_explains_pending_or_failed_publication(tmp_path, monkeypatch, app_test, event):
+def test_bulletin_tab_explains_pending_or_failed_publication(
+    tmp_path, monkeypatch, app_test, event
+):
     ledger = Ledger(tmp_path / "ledger.sqlite3")
     first = issue(ledger, "07")
     latest = issue(ledger, "08", completed=False)
@@ -139,19 +152,64 @@ def test_desk_unit_switching_window_and_hour_comparison(tmp_path, monkeypatch, a
     app.get("button_group")[0].set_value(6)
     app.run()
     assert not app.exception
-    table, compare = (frame.value for frame in app.dataframe)
+    table = app.dataframe[0].value
+    compare = [item.proto.body for item in app.get("html") if 'class="compare"' in item.proto.body]
     assert len(table) == 6 and table["Temperature (°F)"].eq(68).all()
     assert table["Wind speed (km/h)"].eq(10.8).all()
     assert table["Rain chance (%)"].eq(10).all()
-    assert compare.iloc[0].tolist() == ["Temperature", "68.0 °F", "86.0 °F"]
-    assert len(compare) == 8 and outlook.hours.temperature_c.iloc[0] == 20
+    assert len(compare) == 2 and "68.0 °F" in compare[0] and "86.0 °F" in compare[1]
+    assert "▲ 18.0 °F" in compare[1]
+    assert compare[0].count("<dt>") == 8 and outlook.hours.temperature_c.iloc[0] == 20
 
-    selectors = {box.label: box for box in app.selectbox}
+    selectors = {box.label: box for box in app.get("button_group")}
     selectors["Alert status"].set_value("Ended")
     selectors["Severity"].set_value("Elevated")
     selectors["Guidance for"].set_value("Outdoor workers")
     app.run()
     assert not app.exception
     assert any(item.value == outlook.alerts[0]["workers"] for item in app.markdown)
-    next(box for box in app.selectbox if box.label == "Severity").set_value("Advisory").run()
+    next(box for box in app.get("button_group") if box.label == "Severity").set_value(
+        "Advisory"
+    ).run()
     assert any(item.value == "No alerts match these filters." for item in app.info)
+
+
+def test_dashboard_labels_previous_bulletin_with_its_own_verification(
+    tmp_path, monkeypatch, app_test
+):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    first = issue(ledger, "07")
+    ledger.log(first["run_id"], "bulletin_verified", "daily")
+    verification = Ledger.history(ledger.path, first["run_id"])[-1]["at_utc"]
+    latest = issue(ledger, "08", completed=False)
+    ledger.log(latest["run_id"], "forecast_completed", "Readback matched all 192 rows")
+    ledger.log(latest["run_id"], "bulletin_failed", "Terminal failure")
+    result = dashboard.read_outlook(ledger.path, CITY)
+    assert result.report_verified == pd.Timestamp(verification)
+    monkeypatch.setattr(dashboard, "load_outlook", lambda city: (result, "Local verified ledger"))
+
+    app = app_test.from_file("streamlit_app.py", default_timeout=15).run()
+
+    assert not app.exception
+    assert any("Previous verified bulletin" in item.proto.body for item in app.get("html"))
+    assert any("Bulletin verified" in item.value for item in app.caption)
+
+
+def test_hourly_chart_preserves_pakistan_time_and_unrounded_values(monkeypatch):
+    pytest.importorskip("streamlit")
+    from mosamiat import dashboard_chart
+
+    values = [14.012345, 14.678901]
+    clock = pd.date_range("2026-11-24 23:00", periods=2, freq="h", tz=CITY.timezone)
+    hours = pd.DataFrame({"temperature_c": values}, index=clock)
+
+    def capture(rows, spec, **kwargs):
+        assert rows["Hour"].tolist() == ["24 Nov 23:00", "25 Nov 00:00"]
+        assert rows["Value"].tolist() == values
+        assert spec["encoding"]["x"]["sort"] == rows["Hour"].tolist()
+        assert spec["encoding"]["y"]["title"] == "Temperature (°C)"
+        assert spec["layer"][0]["mark"]["type"] == "area"
+        assert spec["layer"][3]["encoding"]["tooltip"][1]["field"] == "Value"
+
+    monkeypatch.setattr(dashboard_chart.st, "vega_lite_chart", capture)
+    dashboard_chart.trend(hours, "temperature_c", {"temperature_c": "°C"})
