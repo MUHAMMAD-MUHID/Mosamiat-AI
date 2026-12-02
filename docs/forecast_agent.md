@@ -117,7 +117,7 @@ In **Actions → Mosamiat pipelines → Run workflow**, select **check** to exer
 
 ## Training verification
 
-The shared routine refreshes 61 days of retrospective provider references ending six UTC dates before the run. It writes past-derived features and matured hourly labels to `mosamiat_training_history` v1 and trains from the verified readback. Horizon joins discard targets that cross split boundaries. LSTM selects its stopping epoch within the training fold. SARIMAX covers temperature and humidity. Random Forest and LSTM cover all eight fields.
+The shared routine fits on 18 calendar months of retrospective provider references. The following 14 days are reserved for validation and the final 14 days for testing. The archive ends six UTC dates before the run. It writes past-derived features and matured hourly labels to `mosamiat_training_history` v1 and trains from the verified readback. Horizon joins discard targets that cross split boundaries. LSTM selects its stopping epoch within the training fold. SARIMAX covers temperature and humidity. Random Forest and LSTM cover all eight fields.
 
 On 27 November 2026, a credentialed verification read **1,464 hours** from Hopsworks. Fit and evaluation took **54.891 s** for Random Forest, **5.375 s** for SARIMAX, and **27.250 s** for LSTM. Each 24-hour validation score below used 269 eligible cases. Scores use retrospective provider references.
 
@@ -128,6 +128,6 @@ On 27 November 2026, a credentialed verification read **1,464 hours** from Hopsw
 | SARIMAX | — | 3.23 | 7.03 |
 | LSTM | 20.89 | 0.92 | 6.77 |
 
-Training artifacts contain full validation and test scores for every supported horizon. The `training_reports` folder in Hopsworks Resources records fit duration, verified registrations, and validation decisions. Daily model versions use `1000000000 + YYYYMMDD`. Drift versions use the UTC request timestamp in Unix seconds.
+Training artifacts contain full validation and test scores for every supported horizon. The `training_reports` folder in Hopsworks Resources records fit duration, verified registrations, and validation decisions. The 18-month daily checkpoints use the `-v3.zip` suffix and model versions use `2000000000 + YYYYMMDD`. Drift versions use the UTC request timestamp in Unix seconds.
 
 The 27 November daily checkpoint registered and reloaded all three families as **v1020261127**. Its published selection promoted 91 field-and-horizon combinations, with 69 for Random Forest, 19 for LSTM, and three for SARIMAX. [Hopsworks project](https://eu-west.cloud.hopsworks.ai/p/59511)

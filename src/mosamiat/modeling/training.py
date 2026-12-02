@@ -78,9 +78,18 @@ def verify_training(output):
     return digest(path)
 
 
-def historical_inputs(store, city, day, work):
+def _training_dates(day):
     end = day.normalize() - pd.Timedelta(days=6)
-    dataset, rain_path = archive(city, end - pd.Timedelta(days=60), end, work)
+    holdout = pd.Timedelta(days=14)
+    test = end + pd.Timedelta(days=1) - holdout
+    validation = test - holdout
+    start = validation - pd.DateOffset(months=18)
+    return start, validation, test, end
+
+
+def historical_inputs(store, city, day, work):
+    start, validation, test, end = _training_dates(day)
+    dataset, rain_path = archive(city, start, end, work)
     reference = load_reference(dataset, city)
     values = reference.values
     validate_hourly(values)
@@ -119,7 +128,9 @@ def historical_inputs(store, city, day, work):
     features = actual[["feature_" + col for col in features]].set_axis(features.columns, axis=1)
     rain = actual["label_rain_event"]
     reference = replace(reference, values=values)
-    cases, manifest = comparison_cases(dataset, reference, city, None, None, rain)
+    cases, manifest = comparison_cases(
+        dataset, reference, city, validation.isoformat(), test.isoformat(), rain
+    )
     manifest["provenance"]["feature_store_snapshot"] = identity
     return (
         dataset,

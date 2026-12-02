@@ -293,7 +293,7 @@ def hourly(project, city, work, retry):
 
 def daily(project, city, work, day):
     files = Files(project.get_dataset_api(), city, "daily_candidates")
-    name = f"{day:%Y%m%d}-v2.zip"
+    name = f"{day:%Y%m%d}-v3.zip"
     bundle = work / name
     output = work / "evaluation"
     if name in files.names():
@@ -304,8 +304,8 @@ def daily(project, city, work, day):
         sha = train(project.get_feature_store(), city, day, work, output)
         pack_training(output, bundle)
         files.publish(bundle, name)
-    # The new namespace preserves pre-existing YYYYMMDD Random Forest versions.
-    version = 1_000_000_000 + int(day.strftime("%Y%m%d"))
+    # Keep the longer-window candidates separate from existing daily models.
+    version = 2_000_000_000 + int(day.strftime("%Y%m%d"))
     register_and_promote(project, city, output, version)
     print(f"Verified daily training evaluation {day:%Y%m%d}, manifest {sha}")
 

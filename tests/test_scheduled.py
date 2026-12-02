@@ -119,10 +119,25 @@ def test_hourly_skips_a_previously_completed_forecast(tmp_path, monkeypatch, cap
     assert f"{run_id}: forecast already verified" in capsys.readouterr().out
 
 
+def test_training_dates_reserve_18_months_for_fitting_and_recent_holdouts():
+    from mosamiat.modeling.training import _training_dates
+
+    day = pd.Timestamp("2026-12-02T14:00:00Z")
+
+    assert _training_dates(day) == tuple(
+        pd.Timestamp(day, tz="UTC")
+        for day in ("2025-04-30", "2026-10-30", "2026-11-13", "2026-11-26")
+    )
+
+
 def test_daily_restores_same_shared_training_checkpoint(tmp_path, monkeypatch):
     project = Mock()
-    project.get_dataset_api.return_value = DatasetFiles(tmp_path / "remote")
+    api = DatasetFiles(tmp_path / "remote")
+    project.get_dataset_api.return_value = api
     day = pd.Timestamp("2026-11-24", tz="UTC")
+    daily_files = scheduled.Files(api, CITY, "daily_candidates")
+    previous = api.root / daily_files.folder / "20261124-v2.zip"
+    previous.write_bytes(b"Previous training window")
 
     def train(store, city, cutoff, work, output):
         assert cutoff == day
@@ -158,7 +173,8 @@ def test_daily_restores_same_shared_training_checkpoint(tmp_path, monkeypatch):
             assert (work / "evaluation/lstm/model.pt").read_text() == "lstm/model.pt"
     fit.assert_called_once()
     verify.assert_called_once()
-    assert [call.args[-1] for call in register.call_args_list] == [1020261124, 1020261124]
+    assert set(daily_files.names()) == {"20261124-v2.zip", "20261124-v3.zip"}
+    assert [call.args[-1] for call in register.call_args_list] == [2020261124, 2020261124]
 
 
 def test_drift_worker_registers_and_reuses_shared_artifacts(tmp_path, monkeypatch):
