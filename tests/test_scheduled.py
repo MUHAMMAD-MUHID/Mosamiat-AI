@@ -27,6 +27,46 @@ def test_materialization_polls_original_job_and_bounds_wait(monkeypatch):
     job.get_executions.side_effect = [[unrelated]]
     with pytest.raises(scheduled.CollectionError, match="failed"):
         ledger._wait_for_materialization(job, "features")
+    job.get_executions.side_effect = [[unrelated, finished]]
+    ledger._wait_for_materialization(job, "features", execution_id=12)
+    job.get_executions.side_effect = [[SimpleNamespace(id=14, success=False, state="KILLED")]]
+    with pytest.raises(ledger.MaterializationError) as stopped:
+        ledger._wait_for_materialization(job, "features")
+    assert not stopped.value.terminal_failure
+
+
+@pytest.mark.parametrize("outcome", ["success", "failed", "timeout"])
+def test_materialization_recovery_does_not_resend_records_or_overlap_jobs(monkeypatch, outcome):
+    from mosamiat.agents import ledger
+
+    frame = pd.DataFrame({"run_id": ["saved"], "value": [1.5]})
+    group = Mock(primary_key=["run_id"], event_time="at")
+    store = Mock()
+    store.get_or_create_feature_group.return_value = group
+    group.select_all.return_value.filter.return_value.read.return_value = frame.copy()
+    job = Mock()
+    group.insert.return_value = (job, None)
+    job.run.return_value = SimpleNamespace(id=42)
+    error = ledger.MaterializationError("first attempt", terminal_failure=outcome != "timeout")
+    poll = Mock(side_effect=[error, None if outcome == "success" else error])
+    monkeypatch.setattr(ledger, "_wait_for_materialization", poll)
+
+    args = (store, frame, "features", "run_id", "at", [], "test features")
+    if outcome == "success":
+        pd.testing.assert_frame_equal(ledger._write_verified(*args), frame)
+    else:
+        with pytest.raises(ledger.MaterializationError):
+            ledger._write_verified(*args)
+    group.insert.assert_called_once()
+    if outcome == "timeout":
+        job.run.assert_not_called()
+        assert poll.call_count == 1
+    else:
+        job.run.assert_called_once_with(await_termination=False)
+        assert poll.call_count == 2
+        assert poll.call_args.kwargs == {"execution_id": 42}
+    if outcome != "success":
+        group.select_all.assert_not_called()
 
 
 class DatasetFiles:
