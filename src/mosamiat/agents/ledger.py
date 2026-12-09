@@ -154,10 +154,13 @@ def publish_bulletin(store, result):
 class MaterializationError(CollectionError):
     """A Hopsworks offline write failed or did not reach a terminal state."""
 
+    def __init__(self, message, *, terminal_failure=False):
+        super().__init__(message)
+        self.terminal_failure = terminal_failure
 
-def _wait_for_materialization(job, name, timeout=360):
+
+def _wait_for_materialization(job, name, timeout=360, *, execution_id=None):
     deadline = time.monotonic() + timeout
-    execution_id = None
     while True:
         # The SDK returns executions newest first. Follow the same ID on later polls.
         executions = job.get_executions()
@@ -168,7 +171,10 @@ def _wait_for_materialization(job, name, timeout=360):
             if current.success is True:
                 return
             if current.success is False:
-                raise MaterializationError(f"{name} materialization {execution_id} failed")
+                raise MaterializationError(
+                    f"{name} materialization {execution_id} failed",
+                    terminal_failure=getattr(current, "state", None) not in {"KILLED", "STOPPED"},
+                )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise MaterializationError(f"{name} materialization {execution_id} exceeded {timeout}s")
@@ -230,7 +236,16 @@ def _write_verified(
     print(f"Publishing {len(pending)} rows to {name}", flush=True)
     job, _ = group.insert(pending, operation="upsert", wait=False)
     if job is not None:
-        _wait_for_materialization(job, name)
+        try:
+            _wait_for_materialization(job, name)
+        except MaterializationError as error:
+            if not error.terminal_failure:
+                # A timeout may leave a live writer. Never start an overlapping job.
+                raise
+            print(f"{name}: retrying failed materialization once", flush=True)
+            # Records are already in Kafka. Rerun without inserting them again.
+            execution = job.run(await_termination=False)
+            _wait_for_materialization(job, name, execution_id=execution.id)
     actual = read()
     verify(frame, actual)
     return actual

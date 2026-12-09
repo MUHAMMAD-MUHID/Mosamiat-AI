@@ -57,6 +57,8 @@ Each new attempt records the node name on entry. A node failure records the node
 
 Forecast and bulletin publication each allow three total attempts for recognized connection interruptions and timeouts. A readback mismatch stops the run immediately. After fixing the underlying issue, use `--retry RUN_ID` when a prepared forecast exists. The graph replays its saved values and checks the remote writes again. If the run failed before preparation, start a normal forecast for the current hour.
 
+If an offline materialization execution reports a terminal failure, publication reruns that job once without resending its Kafka records. It follows the replacement execution ID and still requires matching readback before reporting success. A materialization timeout does not start a second job because the first writer may still be running. A second failure stops publication and needs investigation in Hopsworks.
+
 ## Alert Agent
 
 After Hopsworks confirms the forecast, the Alert Agent evaluates each of the 24 hourly targets. Adjacent hours crossing the same threshold form one episode. An episode includes the first and last affected target, the most extreme value and its timestamp, and guidance for the general public, sensitive groups and outdoor workers. A later forecast that clears a rule removes that episode from the current outlook. Earlier bulletins preserve what was forecast at the time.
