@@ -38,10 +38,12 @@ class ForecastState(TypedDict, total=False):
     reference_at_utc: str
     snapshot: str
     retry: bool
+    expires_at: str | None
     payload: dict
     status: str
     alerts: list[dict]
     bulletin: dict
+    bulletin_status: str
     drift_result: dict
 
 
@@ -71,7 +73,13 @@ def build_graph(
     trainer=None,
     checkpoint_forecast=None,
 ):
+    def require_active_hour(state):
+        expires_at = state.get("expires_at")
+        if expires_at is not None and now() >= pd.Timestamp(expires_at):
+            raise CollectionError("The scheduled forecast hour expired before publication")
+
     def prepare(state):
+        require_active_hour(state)
         run_id = state["run_id"]
         existing = ledger.get(run_id)
         if existing:
@@ -142,6 +150,7 @@ def build_graph(
         return {"payload": payload, "status": "prepared"}
 
     def persist(state):
+        require_active_hour(state)
         store = project().get_feature_store()
         run_id = state["run_id"]
         events = ledger.history(ledger.path, run_id)
@@ -154,6 +163,7 @@ def build_graph(
         if publish_inputs is not None and not inputs_verified:
             publish_inputs(store, state["payload"], reconcile=reconcile)
             ledger.log(run_id, "forecast_inputs_verified", "Remote input row matched")
+        require_active_hour(state)
         publish(store, state["payload"], reconcile=reconcile)
         ledger.log(run_id, "forecast_completed", "192 remote forecast rows matched")
         if checkpoint_forecast is not None:
@@ -167,9 +177,17 @@ def build_graph(
 
     def weather_report(state):
         bulletin = ledger.bulletin(city, state["payload"], state["alerts"])
-        publish_bulletin(project().get_feature_store(), bulletin)
+        store = project().get_feature_store()
+        try:
+            publish_bulletin(store, bulletin, reconcile=state.get("retry", False))
+        except MaterializationError as error:
+            if checkpoint_forecast is None:
+                raise
+            ledger.log(state["run_id"], "bulletin_publish_failed", str(error))
+            print(f"::warning::{state['run_id']}: {error}", file=sys.stderr)
+            return {"bulletin_status": "publish_failed"}
         ledger.log(state["run_id"], "bulletin_verified", bulletin["report_trigger"])
-        return {"bulletin": bulletin}
+        return {"bulletin": bulletin, "bulletin_status": "verified"}
 
     def drift(state):
         try:

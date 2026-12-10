@@ -108,12 +108,12 @@ The **Mosamiat pipelines** GitHub Actions workflow runs from `main` on GitHub-ho
 
 | Pipeline | Schedule | Result |
 | --- | --- | --- |
-| Hourly | Minute 12 of every UTC hour | Checkpoints the source snapshot and verifies the Random Forest feature row in `mosamiat_hourly_features` v1. Runs forecast, bulletin, and drift publication. |
+| Hourly | Cloudflare dispatch at minute 12 after [Worker setup](../dispatch/README.md); GitHub backup at minute 27 | Checkpoints the source snapshot and verifies the Random Forest feature row in `mosamiat_hourly_features` v1. Runs forecast, bulletin, and drift publication. |
 | Daily | 01:37 UTC (06:37 Pakistan time) | Reads a verified Feature Store training snapshot, fits and evaluates Random Forest, SARIMAX, and LSTM, then registers candidates and evaluates promotion. |
 
-Actions can start later than the cron time. The forecast uses the actual UTC hour of execution. A missed hour leaves a gap. [GitHub scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+Actions can start later than the cron time. An external dispatch names its UTC hour and expires at the next hour. The native backup uses its actual UTC hour, and both skip a forecast already verified for that hour. A missed hour without a prepared checkpoint leaves a gap. [GitHub scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
-Hosted runs keep their own ledger, snapshots and candidate evaluations under `Resources/mosamiat_islamabad/` in the Hopsworks project. The first hosted run starts its own history. Run one scheduled publisher per city. A new runner restores the latest checksummed ledger. It resumes a prepared run interrupted by worker loss before issuing the current forecast. Each completed upload is checked before publication, and the two newest ledger generations are retained. Source snapshots and candidate bundles accumulate under this project directory.
+Hosted runs keep their ledger, snapshots and candidate evaluations under `Resources/mosamiat_islamabad/` in Hopsworks. The current hour has priority. The native backup or a manual run can then resume one older checkpoint interrupted by worker loss. A bulletin materialization failure records a warning after the verified forecast, and drift checks still run. Use an explicit retry to reconcile the saved bulletin if needed. Each completed upload is checked before publication, and the two newest ledger generations are retained.
 
 In **Actions → Mosamiat pipelines → Run workflow**, select **check** to exercise the workflows with fixtures, **daily** to train or verify today's candidate, or **hourly** to issue a current forecast. To replay a failed prepared forecast, select **hourly** and enter its run ID in the optional retry field. A daily retry on the same UTC date reuses the saved evaluation. Credentialed runs write to Hopsworks. The workflow log reports success only after readback.
 
