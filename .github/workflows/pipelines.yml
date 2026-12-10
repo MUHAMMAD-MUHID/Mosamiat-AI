@@ -1,12 +1,13 @@
 name: Mosamiat pipelines
+run-name: Mosamiat ${{ inputs.pipeline || (github.event.schedule == '27 * * * *' && 'hourly backup') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}${{ inputs.slot_id && format(' · {0}', inputs.slot_id) || '' }}
 
 on:
   schedule:
-    - cron: '12 * * * *'
+    - cron: '27 * * * *'
     - cron: '37 1 * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/pipelines.yml', 'src/**', 'tests/**', 'configs/**', 'pyproject.toml', 'uv.lock']
+    paths: ['.github/workflows/pipelines.yml', 'dispatch/**', 'src/**', 'tests/**', 'configs/**', 'pyproject.toml', 'uv.lock']
   workflow_dispatch:
     inputs:
       pipeline:
@@ -17,6 +18,14 @@ on:
         required: true
       retry_run:
         description: Optional prepared hourly run ID to replay
+        type: string
+        required: false
+      slot_id:
+        description: UTC issue hour for the external hourly scheduler
+        type: string
+        required: false
+      expires_at:
+        description: UTC expiry for the external hourly slot
         type: string
         required: false
 
@@ -32,7 +41,7 @@ jobs:
       group: mosamiat-${{ (inputs.pipeline == 'check' || github.event_name == 'push') && 'check' || 'live' }}
       cancel-in-progress: false
     env:
-      PIPELINE: ${{ inputs.pipeline || (github.event.schedule == '12 * * * *' && 'hourly') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}
+      PIPELINE: ${{ inputs.pipeline || (github.event.schedule == '27 * * * *' && 'hourly') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -48,6 +57,7 @@ jobs:
         run: |
           uv run --no-sync ruff check src tests
           uv run --no-sync pytest -q tests/test_collect.py tests/test_scheduled.py tests/test_forecast_agent.py tests/test_drift.py tests/test_registry.py
+          node --test dispatch/worker.test.mjs
       - name: Run scheduled pipeline
         if: env.PIPELINE != 'check'
         env:
@@ -55,10 +65,13 @@ jobs:
           HOPSWORKS_HOST: ${{ secrets.HOPSWORKS_HOST }}
           HOPSWORKS_PROJECT: ${{ secrets.HOPSWORKS_PROJECT }}
           RETRY_RUN: ${{ inputs.retry_run }}
+          SLOT_ID: ${{ inputs.slot_id }}
+          EXPIRES_AT: ${{ inputs.expires_at }}
         run: |
           for key in HOPSWORKS_API_KEY HOPSWORKS_HOST HOPSWORKS_PROJECT; do
             if [[ -z "${!key}" ]]; then echo "::error::Missing repository secret $key"; exit 1; fi
           done
           args=("$PIPELINE")
           if [[ -n "$RETRY_RUN" ]]; then args+=(--retry "$RETRY_RUN"); fi
+          if [[ -n "$SLOT_ID" || -n "$EXPIRES_AT" ]]; then args+=(--slot-id "$SLOT_ID" --expires-at "$EXPIRES_AT"); fi
           uv run --no-sync python -m mosamiat.scheduled "${args[@]}"

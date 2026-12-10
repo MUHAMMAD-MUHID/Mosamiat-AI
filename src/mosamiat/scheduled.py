@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -197,7 +198,8 @@ class ScheduledLedger(Ledger):
                 for row in db.execute("""
                     SELECT runs.run_id FROM runs WHERE
                     (SELECT status FROM events WHERE events.run_id = runs.run_id
-                     ORDER BY rowid DESC LIMIT 1) NOT IN ('completed','failed')
+                     ORDER BY rowid DESC LIMIT 1)
+                    NOT IN ('completed', 'completed_with_bulletin_failure', 'failed')
                     ORDER BY runs.rowid
                 """)
             ]
@@ -244,7 +246,24 @@ def train_on_drift(project, city, request, root):
         return checksum
 
 
-def hourly(project, city, work, retry):
+def dispatch_reference(slot_id, expires_at, now):
+    reference, expiry = (pd.Timestamp(value) for value in (slot_id, expires_at))
+    if (
+        reference.tz is None
+        or expiry.tz is None
+        or reference.utcoffset() != timedelta(0)
+        or expiry.utcoffset() != timedelta(0)
+    ):
+        raise CollectionError("Expected a current UTC hour and expiry at the next hour")
+    reference = reference.tz_convert("UTC")
+    if reference.floor("h") != reference or expiry != reference + timedelta(hours=1):
+        raise CollectionError("Expected a current UTC hour and expiry at the next hour")
+    if not reference <= now < expiry:
+        raise CollectionError("Dispatch hour is inactive")
+    return reference
+
+
+def hourly(project, city, work, retry, *, reference=None):
     ledger = ScheduledLedger(project.get_dataset_api(), city, work)
     trainer = partial(train_on_drift, project)
     app = build_graph(
@@ -256,9 +275,14 @@ def hourly(project, city, work, retry):
         checkpoint_forecast=ledger.save,
     )
 
-    def issue(run_id, reference, replay):
-        if not retry and any(
-            event["status"] == "completed" for event in ledger.history(ledger.path, run_id)
+    def issue(run_id, reference, replay, *, expires_at=None):
+        if expires_at is not None and any(
+            event["status"] in {"forecast_completed", "completed"}
+            or (
+                event["status"] == "verified"
+                and event["detail"] == "192 remote forecast rows matched"
+            )
+            for event in ledger.history(ledger.path, run_id)
         ):
             print(f"{run_id}: forecast already verified")
             return
@@ -266,11 +290,19 @@ def hourly(project, city, work, retry):
         ledger.log(run_id, "started", "scheduled retry" if replay else "scheduled forecast")
         try:
             state = app.invoke(
-                dict(run_id=run_id, reference_at_utc=reference.isoformat(), retry=replay)
+                dict(
+                    run_id=run_id,
+                    reference_at_utc=reference.isoformat(),
+                    retry=replay,
+                    expires_at=expires_at.isoformat() if expires_at is not None else None,
+                )
             )
-            ledger.log(
-                run_id, "completed", "Hourly graph finished; see drift and retraining events"
-            )
+            if state.get("bulletin_status") == "publish_failed":
+                ledger.log(run_id, "completed_with_bulletin_failure", "Forecast verified")
+            else:
+                ledger.log(
+                    run_id, "completed", "Hourly graph finished; see drift and retraining events"
+                )
         except Exception as error:
             ledger.log(run_id, "failed", type(error).__name__)
             raise
@@ -278,17 +310,29 @@ def hourly(project, city, work, retry):
             ledger.save()
         print(f"{run_id}: verified {len(state['payload']['forecasts'])} forecast rows")
 
-    resumed = [retry] if retry else ledger.interrupted()
-    for run_id in resumed:
-        payload = ledger.get(run_id)
+    if retry:
+        payload = ledger.get(retry)
         if payload is None:
             raise CollectionError("Requested forecast is missing from the scheduled ledger")
-        issue(run_id, pd.Timestamp(payload["reference_at_utc"]), True)
-    if not retry:
+        issue(retry, pd.Timestamp(payload["reference_at_utc"]), True)
+        return
+
+    explicit = reference is not None
+    if reference is None:
         reference = pd.Timestamp.now(tz="UTC").floor("h")
-        run_id = f"{city.city_id}_{reference:%Y%m%dT%HZ}"
-        if run_id not in resumed:
-            issue(run_id, reference, False)
+    current_id = f"{city.city_id}_{reference:%Y%m%dT%HZ}"
+    expiry = reference + timedelta(hours=1)
+    issue(current_id, reference, ledger.get(current_id) is not None, expires_at=expiry)
+    if not explicit:
+        # Prioritize the current hour. A backup run can then recover one older checkpoint.
+        pending = [run_id for run_id in ledger.interrupted() if run_id != current_id]
+        if pending:
+            run_id = pending[-1]
+            payload = ledger.get(run_id)
+            try:
+                issue(run_id, pd.Timestamp(payload["reference_at_utc"]), True)
+            except Exception as error:
+                print(f"::warning::{run_id}: checkpoint recovery failed ({type(error).__name__})")
 
 
 def daily(project, city, work, day):
@@ -313,9 +357,22 @@ def daily(project, city, work, day):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("hourly").add_argument("--retry", metavar="RUN_ID")
+    hourly_args = modes.add_parser("hourly")
+    hourly_args.add_argument("--retry", metavar="RUN_ID")
+    hourly_args.add_argument("--slot-id")
+    hourly_args.add_argument("--expires-at")
     modes.add_parser("daily")
     args = parser.parse_args(argv)
+    reference = None
+    if args.mode == "hourly" and (args.slot_id is not None or args.expires_at is not None):
+        if args.retry or not args.slot_id or not args.expires_at:
+            parser.error("--slot-id and --expires-at must be supplied together without --retry")
+        try:
+            reference = dispatch_reference(
+                args.slot_id, args.expires_at, pd.Timestamp.now(tz="UTC")
+            )
+        except (ValueError, OverflowError):
+            parser.error("Invalid or expired UTC dispatch slot")
     city = City.load(Path("configs/city.toml"))
     try:
         project = connect_project()
@@ -328,7 +385,7 @@ def main(argv=None):
             if args.mode == "daily":
                 daily(project, city, Path(tmp), pd.Timestamp.now(tz="UTC").normalize())
             else:
-                hourly(project, city, Path(tmp), args.retry)
+                hourly(project, city, Path(tmp), args.retry, reference=reference)
     except Exception as error:
         # SDK exception text can contain authentication information.
         print(f"{args.mode} pipeline failed ({type(error).__name__})", file=sys.stderr)

@@ -72,13 +72,20 @@ class Ledger:
             row = db.execute("SELECT content FROM bulletins WHERE run_id=?", (run_id,)).fetchone()
             if row:
                 return json.loads(row[0])
+            # A failed publication must not suppress the next daily report or alert update.
+            published_or_pending = """COALESCE((
+                SELECT status FROM events WHERE events.run_id = bulletins.run_id
+                AND status IN ('bulletin_verified', 'bulletin_publish_failed')
+                ORDER BY rowid DESC LIMIT 1
+            ), '') != 'bulletin_publish_failed'"""
             previous = db.execute(
-                "SELECT content FROM bulletins WHERE city_id=? AND issued_at_utc<? "
-                "ORDER BY issued_at_utc DESC LIMIT 1",
+                f"SELECT content FROM bulletins WHERE city_id=? AND issued_at_utc<? "
+                f"AND {published_or_pending} ORDER BY issued_at_utc DESC LIMIT 1",
                 (city.city_id, issued.isoformat()),
             ).fetchone()
             daily = not db.execute(
-                "SELECT 1 FROM bulletins WHERE city_id=? AND local_day=? AND has_report=1 LIMIT 1",
+                f"SELECT 1 FROM bulletins WHERE city_id=? AND local_day=? AND has_report=1 "
+                f"AND {published_or_pending} LIMIT 1",
                 (city.city_id, day),
             ).fetchone()
             new = new_episodes(alerts, json.loads(previous[0])["alerts"] if previous else [])
@@ -136,7 +143,7 @@ def publish(store, payload, *, reconcile=False):
     )
 
 
-def publish_bulletin(store, result):
+def publish_bulletin(store, result, *, reconcile=False):
     record = dict(result, alerts=json.dumps(result["alerts"], ensure_ascii=False, allow_nan=False))
     frame = pd.DataFrame([record])
     frame["issued_at_utc"] = pd.to_datetime(frame.issued_at_utc, utc=True)
@@ -148,6 +155,7 @@ def publish_bulletin(store, result):
         "issued_at_utc",
         ["issued_at_utc"],
         "Forecast alerts and weather report decisions per hourly run.",
+        reconcile=reconcile,
     )
 
 

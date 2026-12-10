@@ -159,6 +159,50 @@ def test_hourly_skips_a_previously_completed_forecast(tmp_path, monkeypatch, cap
     assert f"{run_id}: forecast already verified" in capsys.readouterr().out
 
 
+def test_native_backup_skips_forecast_verified_before_bulletin_failure(tmp_path, monkeypatch):
+    api = DatasetFiles(tmp_path / "remote")
+    project = Mock()
+    project.get_dataset_api.return_value = api
+    first = tmp_path / "first"
+    first.mkdir()
+    ledger = scheduled.ScheduledLedger(api, CITY, first)
+    now = pd.Timestamp("2026-12-10T07:27Z")
+    run_id = f"{CITY.city_id}_20261210T07Z"
+    ledger.log(run_id, "forecast_completed", "192 remote forecast rows matched")
+    ledger.log(run_id, "completed_with_bulletin_failure", "Forecast verified")
+    ledger.save()
+    monkeypatch.setattr(
+        scheduled, "pd", SimpleNamespace(Timestamp=Mock(now=Mock(return_value=now)))
+    )
+    graph = Mock()
+    monkeypatch.setattr(scheduled, "build_graph", Mock(return_value=graph))
+    second = tmp_path / "second"
+    second.mkdir()
+    scheduled.hourly(project, CITY, second, retry=None)
+    graph.invoke.assert_not_called()
+
+
+def test_expired_explicit_dispatch_cannot_connect_or_forecast_next_hour(monkeypatch):
+    now = pd.Timestamp("2026-12-10T08:00Z")
+    monkeypatch.setattr(
+        scheduled.pd, "Timestamp", Mock(wraps=pd.Timestamp, now=Mock(return_value=now))
+    )
+    connect = Mock()
+    monkeypatch.setattr(scheduled, "connect_project", connect)
+    with pytest.raises(SystemExit) as error:
+        scheduled.main(
+            [
+                "hourly",
+                "--slot-id",
+                "2026-12-10T07:00:00.000Z",
+                "--expires-at",
+                "2026-12-10T08:00:00.000Z",
+            ]
+        )
+    assert error.value.code == 2
+    connect.assert_not_called()
+
+
 def test_training_dates_reserve_18_months_for_fitting_and_recent_holdouts():
     from mosamiat.modeling.training import _training_dates
 

@@ -109,7 +109,7 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     bulletins.primary_key = ["run_id"]
     bulletins.event_time = "issued_at_utc"
     bulletins.select_all.return_value.filter.return_value.read.side_effect = lambda **_: (
-        bulletins.insert.call_args.args[0].copy()
+        bulletins.insert.call_args.args[0].copy() if bulletins.insert.called else pd.DataFrame()
     )
     drift_group = MagicMock()
     drift_group.insert.return_value = (None, None)
@@ -183,6 +183,31 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     with pytest.raises(CollectionError, match="readback"):
         app.invoke(dict(run_id="hourly", retry=True))
     assert read.call_count == 7
+
+
+def test_scheduled_bulletin_materialization_failure_preserves_forecast_and_drift(monkeypatch):
+    graph = pytest.importorskip("mosamiat.agents.graph")
+    ledger = MagicMock()
+    ledger.get.return_value = {"evaluation_sha256": graph.MANIFEST}
+    monkeypatch.setattr(graph, "forecast_hours", MagicMock())
+    monkeypatch.setattr(graph, "evaluate", MagicMock(return_value=[]))
+    monkeypatch.setattr(graph, "publish", MagicMock())
+    monkeypatch.setattr(
+        graph,
+        "publish_bulletin",
+        MagicMock(side_effect=graph.MaterializationError("offline failed")),
+    )
+    monkeypatch.setattr(graph, "run_drift", MagicMock(return_value={"drift_count": 0}))
+    checkpoint = MagicMock()
+    app = graph.build_graph(CITY, ledger, MagicMock(), checkpoint_forecast=checkpoint)
+
+    result = app.invoke({"run_id": "hourly"})
+
+    assert result["status"] == "verified"
+    assert result["bulletin_status"] == "publish_failed"
+    assert result["drift_result"] == {"drift_count": 0}
+    checkpoint.assert_called_once()
+    ledger.log.assert_any_call("hourly", "bulletin_publish_failed", "offline failed")
 
 
 def test_forecast_write_reconciles_partial_and_complete_remote_rows():
