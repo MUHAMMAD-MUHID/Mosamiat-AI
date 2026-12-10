@@ -174,6 +174,51 @@ def test_desk_unit_switching_window_and_hour_comparison(tmp_path, monkeypatch, a
     assert any(item.value == "No alerts match these filters." for item in app.info)
 
 
+def test_hourly_explorer_survives_refresh_and_input_in_the_same_rerun(
+    tmp_path, monkeypatch, app_test
+):
+    from streamlit.proto.WidgetStates_pb2 import WidgetStates
+    from streamlit.runtime.scriptrunner import RerunData, ScriptRunnerEvent
+    from streamlit.testing.v1.local_script_runner import LocalScriptRunner
+
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    issue(ledger, "07")
+    outlook = dashboard.read_outlook(ledger.path, CITY)
+    monkeypatch.setattr(dashboard, "load_outlook", lambda city: (outlook, "Local verified ledger"))
+
+    start = LocalScriptRunner.start
+
+    def start_with_queued_refresh(runner):
+        def queue_refresh(sender, *, event, **_):
+            if event != ScriptRunnerEvent.SCRIPT_STOPPED_WITH_SUCCESS:
+                return
+            messages = sender.forward_msgs()
+            timer = next(
+                msg.auto_rerun.fragment_id for msg in messages if msg.HasField("auto_rerun")
+            )
+            control = next(
+                msg.delta
+                for msg in messages
+                if msg.delta.new_element.button_group.label == "Forecast window"
+            )
+            widgets = WidgetStates()
+            selection = widgets.widgets.add(id=control.new_element.button_group.id)
+            selection.string_array_value.data.append("6 h")
+            # A timer and a widget interaction can be queued before the runner resumes.
+            sender.request_rerun(RerunData(fragment_id=timer, is_auto_rerun=True))
+            sender.request_rerun(RerunData(fragment_id=control.fragment_id, widget_states=widgets))
+
+        runner.on_event.connect(queue_refresh, weak=False)
+        start(runner)
+
+    monkeypatch.setattr(LocalScriptRunner, "start", start_with_queued_refresh)
+    app = app_test.from_file("streamlit_app.py", default_timeout=15).run()
+
+    assert not app.exception
+    assert len(app.dataframe[0].value) == 6
+    assert any(item.value == "Compare two hours" for item in app.subheader)
+
+
 def test_dashboard_labels_previous_bulletin_with_its_own_verification(
     tmp_path, monkeypatch, app_test
 ):

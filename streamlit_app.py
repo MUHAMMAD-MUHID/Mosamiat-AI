@@ -28,6 +28,7 @@ def latest():
     return load_outlook(CITY)
 
 
+# Keep widget interactions and timed refreshes in the same fragment.
 @st.fragment(run_every="5m")
 def forecast_desk():
     temperature, wind = masthead(latest.clear)

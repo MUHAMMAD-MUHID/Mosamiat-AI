@@ -394,7 +394,6 @@ def chart_fields(hours):
     return [key for key in FIELDS if key != "rain_probability" or not flat_rain(hours)]
 
 
-@st.fragment
 def overview_trend(hours, units):
     with st.container(border=True, key="panel_trend"):
         st.subheader("Forecast trend")
@@ -411,7 +410,6 @@ def overview_trend(hours, units):
         st.caption("Shaded hours span 18:00–06:00 PKT. The dashed overlay uses the right axis.")
 
 
-@st.fragment
 def explorer(hours, units):
     st.subheader("Hourly explorer")
     st.caption("Explore the first 6, 12 or 24 hours of the forecast in Pakistan time (UTC+5).")
@@ -521,7 +519,6 @@ def explorer(hours, units):
             col.html(f'<section class="compare"><h3>{time}</h3><dl>{"".join(lines)}</dl></section>')
 
 
-@st.fragment
 def alert_center(outlook, now, hours, units):
     st.subheader("Alert center")
     st.caption("Forecast threshold crossings and the guidance published for each period.")
