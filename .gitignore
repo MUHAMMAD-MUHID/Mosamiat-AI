@@ -32,3 +32,8 @@ __pycache__/
 htmlcov/
 *.log
 .ipynb_checkpoints/
+
+# Local development notes and downloaded service logs.
+/MOSAMIAT_CLAUDE_HANDOFF.md
+/Actionrunlogs/
+/.wrangler/

@@ -1,0 +1,26 @@
+﻿name: Dashboard build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['streamlit_app.py', 'src/**', 'assets/**', 'configs/**', '.streamlit/**', 'tests/**', 'pyproject.toml', 'uv.lock', '.github/workflows/dashboard.yml']
+  push:
+    branches: [main]
+    paths: ['streamlit_app.py', 'src/**', 'assets/**', 'configs/**', '.streamlit/**', 'tests/**', 'pyproject.toml', 'uv.lock', '.github/workflows/dashboard.yml']
+permissions:
+  contents: read
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: dashboard-${{ runner.os }}-py311-${{ hashFiles('uv.lock') }}
+      - run: python -m pip install uv==0.13.8
+      - run: UV_CACHE_DIR=~/.cache/uv uv sync --locked --extra dashboard
+      - run: uv run --no-sync pytest -q tests/test_dashboard.py
