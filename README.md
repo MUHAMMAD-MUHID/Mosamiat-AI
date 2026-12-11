@@ -2,7 +2,7 @@
 
 An hourly weather and air-quality forecast for Islamabad. Each issue covers 24 hours and eight fields. The dashboard shows when the forecast was issued, which hours it covers in Pakistan time, and whether the data is current.
 
-**[Open the weather dashboard](https://mosamiat-ai.streamlit.app/)** · [Download the project assessment](docs/Mosamiat-Assessment.docx) · [Check pipeline runs](../../actions/workflows/pipelines.yml)
+**[Open the weather dashboard](https://mosamiat-ai.streamlit.app/)** · [Read the final project report (PDF)](docs/Mosamiat_AI_Final_Project_Report.pdf) · [Download the project assessment](docs/Mosamiat-Assessment.docx) · [Check pipeline runs](../../actions/workflows/pipelines.yml)
 
 ## Assessment walkthrough
 
