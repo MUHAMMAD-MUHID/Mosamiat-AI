@@ -2,14 +2,14 @@
 
 An hourly weather and air-quality forecast for Islamabad. Each issue covers 24 hours and eight fields. The dashboard shows when the forecast was issued, which hours it covers in Pakistan time, and whether the data is current.
 
-**[Open the weather dashboard](https://mosamiat-ai.streamlit.app/)** · [Read the final project report (PDF)](docs/Mosamiat_AI_Final_Project_Report.pdf) · [Download the project assessment](docs/Mosamiat-Assessment.docx) · [Check pipeline runs](../../actions/workflows/pipelines.yml)
+**[Open the weather dashboard](https://mosamiat-ai.streamlit.app/)** · [Read the final project report (PDF)](docs/Mosamiat_AI_Final_Project_Report.pdf) · [Check pipeline runs](../../actions/workflows/pipelines.yml)
 
-## Assessment walkthrough
+## Project walkthrough
 
 1. Open the dashboard and check the issue time. Explore temperature and rain across the forecast window, then inspect a bulletin and its supporting alerts.
 2. Read the [model comparison](docs/model_evaluation.md) for validation periods, field-specific metrics and the limits of the rain evaluation.
 3. Inspect a completed hourly run. The publication check reads back the feature row and 192 forecast values. The [forecast operations guide](docs/forecast_agent.md) explains retries and recovery.
-4. Use the Word report for the problem definition, service design, evaluation, known gaps and acceptance criteria.
+4. Read the [final project report (PDF)](docs/Mosamiat_AI_Final_Project_Report.pdf) for the project write-up.
 
 ## How a forecast reaches the dashboard
 
