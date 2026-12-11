@@ -12,6 +12,14 @@ from mosamiat.agents.alerts import RULE_VERSION, forecast_hours, new_episodes
 from mosamiat.agents.weather_report import render
 from mosamiat.collect import CollectionError
 
+HOURLY_GROUPS = {
+    "mosamiat_hourly_features",
+    "mosamiat_forecast_ledger",
+    "mosamiat_weather_bulletins",
+    "mosamiat_drift_log",
+}
+STALE_EXECUTION_AGE = pd.Timedelta(minutes=30)
+
 
 class Ledger:
     def __init__(self, path: Path):
@@ -167,26 +175,68 @@ class MaterializationError(CollectionError):
         self.terminal_failure = terminal_failure
 
 
-def _wait_for_materialization(job, name, timeout=360, *, execution_id=None):
+def _materialization_api(name, action, call, *args, **kwargs):
+    try:
+        return call(*args, **kwargs)
+    except Exception as error:
+        from hopsworks_common.client.exceptions import RestAPIError
+
+        if not isinstance(error, RestAPIError):
+            raise
+        status = error.response.status_code
+        raise MaterializationError(f"{name} {action} failed (HTTP {status})") from error
+
+
+def _wait_for_materialization(
+    job, name, timeout=360, *, execution_id=None, after_id=None, accept_failure=False
+):
     deadline = time.monotonic() + timeout
+    state = "unknown"
     while True:
         # The SDK returns executions newest first. Follow the same ID on later polls.
-        executions = job.get_executions()
-        if executions and execution_id is None:
+        executions = _materialization_api(name, "execution lookup", job.get_executions)
+        if executions and execution_id is None and executions[0].id != after_id:
             execution_id = executions[0].id
         current = next((item for item in executions if item.id == execution_id), None)
         if current is not None:
-            if current.success is True:
-                return
+            state = getattr(current, "state", "unknown")
+            if current.success is True or (accept_failure and current.success is False):
+                return execution_id
             if current.success is False:
                 raise MaterializationError(
-                    f"{name} materialization {execution_id} failed",
-                    terminal_failure=getattr(current, "state", None) not in {"KILLED", "STOPPED"},
+                    f"{name} materialization {execution_id} failed ({state})",
+                    terminal_failure=state not in {"KILLED", "STOPPED"},
                 )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise MaterializationError(f"{name} materialization {execution_id} exceeded {timeout}s")
+            execution = execution_id if execution_id is not None else f"after {after_id}"
+            raise MaterializationError(
+                f"{name} materialization {execution} exceeded {timeout}s (state: {state})"
+            )
         time.sleep(min(5, remaining))
+
+
+def _clear_hourly_execution(group, name):
+    job = group.materialization_job
+    executions = _materialization_api(name, "execution lookup", job.get_executions)
+    if not executions:
+        return None
+    latest = executions[0]
+    if latest.success is not None:
+        return latest.id
+    submitted = pd.to_datetime(latest.submission_time, utc=True, errors="coerce")
+    timeout = 360
+    if pd.Timestamp.now(tz="UTC") - submitted >= STALE_EXECUTION_AGE:
+        print(
+            f"::warning::{name}: stopping stale materialization {latest.id} ({latest.state})",
+            flush=True,
+        )
+        _materialization_api(name, f"stop of execution {latest.id}", latest.stop)
+        timeout = 90
+    # The backend must confirm the execution is terminal before new rows are sent.
+    return _wait_for_materialization(
+        job, name, timeout, execution_id=latest.id, accept_failure=True
+    )
 
 
 def _write_verified(
@@ -231,6 +281,10 @@ def _write_verified(
         except AssertionError as error:
             raise CollectionError(f"{name} readback differs from the saved run") from error
 
+    previous_execution = None
+    if name in HOURLY_GROUPS and group.id is not None:
+        previous_execution = _clear_hourly_execution(group, name)
+
     pending = frame
     if reconcile:
         actual = read()
@@ -242,17 +296,30 @@ def _write_verified(
                 print(f"{name}: verified existing {len(actual)} rows", flush=True)
                 return actual
     print(f"Publishing {len(pending)} rows to {name}", flush=True)
-    job, _ = group.insert(pending, operation="upsert", wait=False)
+    job, _ = _materialization_api(
+        name,
+        "insert or materialization start",
+        group.insert,
+        pending,
+        operation="upsert",
+        wait=False,
+    )
     if job is not None:
         try:
-            _wait_for_materialization(job, name)
+            _wait_for_materialization(job, name, after_id=previous_execution)
         except MaterializationError as error:
             if not error.terminal_failure:
                 # A timeout may leave a live writer. Never start an overlapping job.
                 raise
             print(f"{name}: retrying failed materialization once", flush=True)
             # Records are already in Kafka. Rerun without inserting them again.
-            execution = job.run(await_termination=False)
+            execution = _materialization_api(
+                name, "materialization retry start", job.run, await_termination=False
+            )
+            if execution is None:
+                raise MaterializationError(
+                    f"{name} retry was blocked by an active execution"
+                ) from error
             _wait_for_materialization(job, name, execution_id=execution.id)
     actual = read()
     verify(frame, actual)
