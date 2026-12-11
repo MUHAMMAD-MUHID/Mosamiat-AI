@@ -35,7 +35,59 @@ def test_materialization_polls_original_job_and_bounds_wait(monkeypatch):
     assert not stopped.value.terminal_failure
 
 
-@pytest.mark.parametrize("outcome", ["success", "failed", "timeout"])
+@pytest.mark.parametrize("outcome", ["cleared", "still_running", "recent"])
+def test_hourly_writer_clears_stale_execution_before_inserting(monkeypatch, outcome):
+    from mosamiat.agents import ledger
+
+    name = "mosamiat_hourly_features"
+    now = pd.Timestamp("2026-12-11T08:00:00Z")
+    timestamp = Mock(wraps=pd.Timestamp, now=Mock(return_value=now))
+    monkeypatch.setattr(ledger.pd, "Timestamp", timestamp)
+    monkeypatch.setattr(ledger.time, "monotonic", Mock(side_effect=[0, 360, 360, 365]))
+    monkeypatch.setattr(ledger.time, "sleep", Mock())
+    job = Mock()
+    age = 5 if outcome == "recent" else 60
+    active = Mock(
+        id=320612,
+        success=None,
+        state="INITIALIZING",
+        submission_time=(now - pd.Timedelta(minutes=age)).isoformat(),
+    )
+    stopped = SimpleNamespace(id=320612, state="KILLED", success=False)
+    finished = SimpleNamespace(id=320613, state="FINISHED", success=True)
+    frame = pd.DataFrame({"run_id": ["saved"], "value": [1.5]})
+    group = Mock(id=1, materialization_job=job, primary_key=["run_id"], event_time="at")
+    store = Mock()
+    store.get_or_create_feature_group.return_value = group
+    group.select_all.return_value.filter.return_value.read.return_value = frame.copy()
+    calls = Mock()
+    calls.attach_mock(active.stop, "stop")
+    calls.attach_mock(job.get_executions, "executions")
+    calls.attach_mock(group.insert, "insert")
+    group.insert.return_value = (job, None)
+    args = (store, frame, name, "run_id", "at", [], "test hourly features")
+
+    if outcome == "cleared":
+        # Even if the just-stopped execution is still first after insert, only the new ID counts.
+        job.get_executions.side_effect = [[active], [stopped], [stopped], [finished, stopped]]
+        pd.testing.assert_frame_equal(ledger._write_verified(*args), frame)
+        assert [call[0] for call in calls.mock_calls] == [
+            "executions",
+            "stop",
+            "executions",
+            "insert",
+            "executions",
+            "executions",
+        ]
+    else:
+        job.get_executions.return_value = [active]
+        with pytest.raises(ledger.MaterializationError, match="320612.*INITIALIZING"):
+            ledger._write_verified(*args)
+        group.insert.assert_not_called()
+        assert active.stop.call_count == (0 if outcome == "recent" else 1)
+
+
+@pytest.mark.parametrize("outcome", ["success", "failed", "timeout", "blocked", "api_error"])
 def test_materialization_recovery_does_not_resend_records_or_overlap_jobs(monkeypatch, outcome):
     from mosamiat.agents import ledger
 
@@ -47,6 +99,16 @@ def test_materialization_recovery_does_not_resend_records_or_overlap_jobs(monkey
     job = Mock()
     group.insert.return_value = (job, None)
     job.run.return_value = SimpleNamespace(id=42)
+    if outcome == "blocked":
+        job.run.return_value = None
+    if outcome == "api_error":
+        from hopsworks_common.client.exceptions import RestAPIError
+        from requests import Response
+
+        response = Response()
+        response.status_code = 503
+        response._content = b'{"errorMsg": "private backend details"}'
+        job.run.side_effect = RestAPIError("https://private.example", response)
     error = ledger.MaterializationError("first attempt", terminal_failure=outcome != "timeout")
     poll = Mock(side_effect=[error, None if outcome == "success" else error])
     monkeypatch.setattr(ledger, "_wait_for_materialization", poll)
@@ -55,7 +117,11 @@ def test_materialization_recovery_does_not_resend_records_or_overlap_jobs(monkey
     if outcome == "success":
         pd.testing.assert_frame_equal(ledger._write_verified(*args), frame)
     else:
-        with pytest.raises(ledger.MaterializationError):
+        match = {
+            "blocked": "retry was blocked",
+            "api_error": "^features materialization retry start failed \\(HTTP 503\\)$",
+        }.get(outcome)
+        with pytest.raises(ledger.MaterializationError, match=match):
             ledger._write_verified(*args)
     group.insert.assert_called_once()
     if outcome == "timeout":
@@ -63,8 +129,11 @@ def test_materialization_recovery_does_not_resend_records_or_overlap_jobs(monkey
         assert poll.call_count == 1
     else:
         job.run.assert_called_once_with(await_termination=False)
-        assert poll.call_count == 2
-        assert poll.call_args.kwargs == {"execution_id": 42}
+        if outcome in {"blocked", "api_error"}:
+            assert poll.call_count == 1
+        else:
+            assert poll.call_count == 2
+            assert poll.call_args.kwargs == {"execution_id": 42}
     if outcome != "success":
         group.select_all.assert_not_called()
 

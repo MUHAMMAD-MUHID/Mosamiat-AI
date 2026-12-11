@@ -72,6 +72,7 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     group = (
         project.return_value.get_feature_store.return_value.get_or_create_feature_group.return_value
     )
+    group.id = None
     group.primary_key = ["forecast_id"]
     group.insert.return_value = (None, None)
     group.event_time = "target_at_utc"
@@ -104,14 +105,14 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     assert failures == ["save_forecasts: ConnectionError"] * 3
     saved = group.insert.call_args.args[0]
     read.side_effect = [httpx.ReadTimeout("interrupted readback"), saved.copy()]
-    bulletins = MagicMock()
+    bulletins = MagicMock(id=None)
     bulletins.insert.return_value = (None, None)
     bulletins.primary_key = ["run_id"]
     bulletins.event_time = "issued_at_utc"
     bulletins.select_all.return_value.filter.return_value.read.side_effect = lambda **_: (
         bulletins.insert.call_args.args[0].copy() if bulletins.insert.called else pd.DataFrame()
     )
-    drift_group = MagicMock()
+    drift_group = MagicMock(id=None)
     drift_group.insert.return_value = (None, None)
     drift_group.primary_key = ["run_id"]
     drift_group.event_time = "issued_at_utc"
