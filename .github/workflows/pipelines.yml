@@ -1,9 +1,9 @@
 name: Mosamiat pipelines
-run-name: Mosamiat ${{ inputs.pipeline || (github.event.schedule == '27 * * * *' && 'hourly backup') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}${{ inputs.slot_id && format(' · {0}', inputs.slot_id) || '' }}
+run-name: Mosamiat ${{ inputs.pipeline || (github.event.schedule == '27 0,12 * * *' && '12h backup') || (github.event.schedule == '37 1 * * *' && '48h training check') || 'check' }}${{ inputs.slot_id && format(' · {0}', inputs.slot_id) || '' }}
 
 on:
   schedule:
-    - cron: '27 * * * *'
+    - cron: '27 0,12 * * *'
     - cron: '37 1 * * *'
   push:
     branches: [main]
@@ -35,6 +35,7 @@ permissions:
 jobs:
   run:
     if: >-
+      (!inputs.slot_id || endsWith(inputs.slot_id, 'T00:00:00.000Z') || endsWith(inputs.slot_id, 'T12:00:00.000Z')) &&
       github.ref == 'refs/heads/main' &&
       (vars.MOSAMIAT_LIVE == 'enabled' || github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && !inputs.slot_id))
@@ -44,12 +45,22 @@ jobs:
       group: mosamiat-${{ (inputs.pipeline == 'check' || github.event_name == 'push') && 'check' || 'live' }}
       cancel-in-progress: false
     env:
-      PIPELINE: ${{ inputs.pipeline || (github.event.schedule == '27 * * * *' && 'hourly') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}
+      PIPELINE: ${{ inputs.pipeline || (github.event.schedule == '27 0,12 * * *' && 'hourly') || (github.event.schedule == '37 1 * * *' && 'daily') || 'check' }}
     steps:
+      # Alternate UTC days across month boundaries. Manual runs stay available.
+      - name: Check 48-hour retraining schedule
+        if: github.event.schedule == '37 1 * * *'
+        run: |
+          if (( $(date -u +%s) / 86400 % 2 != 1 )); then
+            echo 'Skipping training on the intervening UTC day'
+            echo 'PIPELINE=skip' >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: env.PIPELINE != 'skip'
         with:
           persist-credentials: false
       - name: Install locked runner environment
+        if: env.PIPELINE != 'skip'
         run: |
           python3 -m venv "$RUNNER_TEMP/bootstrap"
           "$RUNNER_TEMP/bootstrap/bin/pip" install uv==0.13.8
@@ -62,7 +73,7 @@ jobs:
           uv run --no-sync pytest -q tests/test_collect.py tests/test_scheduled.py tests/test_forecast_agent.py tests/test_drift.py tests/test_registry.py tests/test_weather_bulletin.py tests/test_storage.py
           node --test dispatch/worker.test.mjs
       - name: Run scheduled pipeline
-        if: env.PIPELINE != 'check'
+        if: env.PIPELINE == 'hourly' || env.PIPELINE == 'daily'
         env:
           HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
           HOPSWORKS_HOST: ${{ secrets.HOPSWORKS_HOST }}
