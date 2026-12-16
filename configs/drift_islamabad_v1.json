@@ -1,127 +1,127 @@
 {
   "version": 1,
-  "evaluation_sha256": "1487f5d407c6a4df2c6f5af7e5abd99d9a7abeebd04fb2b6d4b81cfe415ac726",
+  "evaluation_sha256": "2860995ca1f53d93373d90707d88719bbc3c7ebed6fa2c9e15695cbaae9cfdbb",
   "city_id": "islamabad",
   "inputs": {
     "temperature_c": {
-      "lower": 20.195833333333336,
-      "upper": 31.370833333333334,
-      "n": 830
+      "lower": 8.395833333333334,
+      "upper": 38.52916666666667,
+      "n": 35016
     },
     "humidity_pct": {
-      "lower": 47.125,
-      "upper": 85.16666666666667,
-      "n": 830
+      "lower": 19.666666666666668,
+      "upper": 95.54166666666669,
+      "n": 35016
     },
     "precipitation_mm": {
       "lower": 0.0,
-      "upper": 1.5458333333333334,
-      "n": 830
+      "upper": 3.216666666666667,
+      "n": 35016
     },
     "wind_speed_mps": {
-      "lower": 0.945,
-      "upper": 2.8504166666666664,
-      "n": 830
+      "lower": 0.6224999999999999,
+      "upper": 5.114583333333333,
+      "n": 35016
     },
     "aqi_value": {
-      "lower": 68.54166666666667,
-      "upper": 140.875,
-      "n": 830
+      "lower": 14.25,
+      "upper": 187.58333333333331,
+      "n": 29088
     },
     "uv_index": {
-      "lower": 0.4458333333333333,
-      "upper": 2.0083333333333333,
-      "n": 830
+      "lower": 0.0583333333333333,
+      "upper": 2.804166666666667,
+      "n": 35016
     },
     "pm2_5_ug_m3": {
-      "lower": 17.170833333333334,
-      "upper": 52.50833333333333,
-      "n": 830
+      "lower": 0.7541666666666668,
+      "upper": 223.93066914876303,
+      "n": 35016
     },
     "pm10_ug_m3": {
-      "lower": 17.379166666666666,
-      "upper": 58.84583333333333,
-      "n": 830
+      "lower": 1.1,
+      "upper": 241.94166666666663,
+      "n": 29112
     },
     "carbon_monoxide_ug_m3": {
-      "lower": 705.4583333333334,
-      "upper": 1379.7916666666667,
-      "n": 830
+      "lower": 60.75,
+      "upper": 3676.6666666666665,
+      "n": 29112
     },
     "nitrogen_dioxide_ug_m3": {
-      "lower": 22.64583333333333,
-      "upper": 60.80416666666667,
-      "n": 830
+      "lower": 0.0,
+      "upper": 107.38333333333333,
+      "n": 29112
     },
     "sulphur_dioxide_ug_m3": {
-      "lower": 5.0125,
-      "upper": 20.1875,
-      "n": 830
+      "lower": 0.35,
+      "upper": 61.80833333333334,
+      "n": 29112
     },
     "ozone_ug_m3": {
-      "lower": 35.375,
-      "upper": 107.41666666666669,
-      "n": 830
+      "lower": 10.75,
+      "upper": 171.08333333333334,
+      "n": 28614
     },
     "wind_direction_sin": {
-      "lower": -0.2643817554531513,
-      "upper": 0.6210288895557372,
-      "n": 830
+      "lower": -0.705153471563675,
+      "upper": 0.9350403921352596,
+      "n": 35016
     },
     "wind_direction_cos": {
-      "lower": -0.4647148570601385,
-      "upper": 0.8359850892822869,
-      "n": 830
+      "lower": -0.816561560481099,
+      "upper": 0.9623990409002818,
+      "n": 35016
     }
   },
   "errors": {
     "aqi_value": {
       "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 16.592418407375863,
-      "n": 246
+      "upper": 49.87296162557341,
+      "n": 4321
     },
     "temperature_c": {
-      "model": "seasonal_naive",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 3.2129296081095,
-      "n": 246
+      "upper": 6.98873068837086,
+      "n": 4321
     },
     "precipitation_mm": {
-      "model": "seasonal_naive",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 0.4102844541697057,
-      "n": 246
+      "upper": 2.348408947767626,
+      "n": 4321
     },
     "rain_probability": {
-      "model": "training_rain_frequency",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "brier",
-      "upper": 0.01220546800815687,
-      "n": 246
+      "upper": 0.8278821892705596,
+      "n": 4321
     },
     "humidity_pct": {
-      "model": "seasonal_naive",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 9.048480535426929,
-      "n": 246
+      "upper": 28.27802505814335,
+      "n": 4321
     },
     "uv_index": {
-      "model": "seasonal_naive",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 0.4019483797703382,
-      "n": 246
+      "upper": 2.245975254866645,
+      "n": 4321
     },
     "wind_speed_mps": {
       "model": "mosamiat_islamabad_random_forest",
       "measure": "rmse",
-      "upper": 0.881551188047606,
-      "n": 246
+      "upper": 3.2605195050964966,
+      "n": 4321
     },
     "wind_direction_deg": {
-      "model": "seasonal_naive",
+      "model": "mosamiat_islamabad_random_forest",
       "measure": "circular_mae_deg",
-      "upper": 36.083333333333336,
-      "n": 246
+      "upper": 115.81115713313305,
+      "n": 4321
     }
   }
 }

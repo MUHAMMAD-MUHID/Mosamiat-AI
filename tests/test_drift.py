@@ -112,3 +112,29 @@ def test_retraining_failure_is_reported_without_losing_the_drift_decision(
         "drift_verified",
     ]
     assert "RuntimeError" in capsys.readouterr().err
+
+
+def test_cooldown_and_replay_do_not_repeat_registration(tmp_path, monkeypatch):
+    from mosamiat.agents.retraining import run_drift
+
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    trainer = Mock(return_value="a" * 64)
+    publish = Mock()
+    monkeypatch.setattr("mosamiat.agents.retraining.publish_drift", publish)
+    monkeypatch.setattr("mosamiat.agents.retraining.evaluate", lambda *args: {"drift_count": 1})
+
+    def issue(hour):
+        stamp = pd.Timestamp("2026-11-27T08:00Z") + pd.Timedelta(hours=hour)
+        payload = dict(run_id=str(hour), city_id=CITY.city_id, issued_at_utc=stamp.isoformat())
+        return run_drift(CITY, payload, ledger, Mock(), trainer=trainer)
+
+    first = issue(0)
+    assert issue(0) == first
+    for hour in range(1, 24):
+        result = issue(hour)
+        assert result["request_id"] == first["request_id"]
+        assert result["training_status"] == "cooldown"
+    trainer.assert_called_once()
+    assert publish.call_count == 25
+    assert issue(24)["training_status"] == "candidate_evaluated"
+    assert trainer.call_count == 2

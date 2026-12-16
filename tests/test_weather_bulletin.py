@@ -1,9 +1,12 @@
+import json
 from datetime import timedelta
 
+import httpx
 import pandas as pd
 import pytest
 from test_collect import CITY
 
+from mosamiat.agents import weather_report
 from mosamiat.agents.alerts import RULES, evaluate, forecast_hours, new_episodes
 from mosamiat.agents.ledger import Ledger
 from mosamiat.backfill import METRICS
@@ -19,6 +22,12 @@ MILD = dict(
     wind_speed_mps=3,
     wind_direction_deg=90,
 )
+
+
+@pytest.fixture(autouse=True)
+def clear_groq_config(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
 
 
 def payload(reference, **changes):
@@ -84,3 +93,44 @@ def test_incomplete_forecast_cannot_be_reported_as_clear():
     data["forecasts"].pop()
     with pytest.raises(CollectionError, match="complete"):
         forecast_hours(data)
+
+
+@pytest.mark.parametrize("status", ["success", "http_429", "request_failed", "invalid_response"])
+def test_groq_summary_audit_fallback_and_replay(tmp_path, monkeypatch, status):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    monkeypatch.setenv("GROQ_API_KEY", "test-only-key")
+    monkeypatch.setenv("GROQ_MODEL", "test-model")
+    calls = []
+    summary = "Mild conditions are forecast for Islamabad."
+
+    def post(url, *, headers, json, timeout):
+        assert url == "https://api.groq.com/openai/v1/chat/completions"
+        assert headers == {"Authorization": "Bearer test-only-key"}
+        assert json["model"] == "test-model" and timeout == 4
+        calls.append(json["messages"])
+        request = httpx.Request("POST", url)
+        if status == "request_failed":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if status == "http_429":
+            return httpx.Response(429, request=request)
+        choices = [{"finish_reason": "stop", "message": {"content": summary}}]
+        return httpx.Response(
+            200, request=request, json={"choices": choices if status == "success" else []}
+        )
+
+    monkeypatch.setattr(weather_report.httpx, "post", post)
+    data = payload("2026-11-23T13:00Z")
+    result = ledger.bulletin(CITY, data, [])
+    assert ledger.bulletin(CITY, data, []) == result
+    assert not ledger.bulletin(CITY, payload("2026-11-23T14:00Z"), [])["report"]
+    assert len(calls) == 1
+    baseline = calls[0][1]["content"]
+    assert (summary in result["report"]) == (status == "success")
+    assert result["report"].replace(f"{summary}\n\n", "") == baseline
+    (event,) = Ledger.history(ledger.path, data["run_id"])
+    audit = json.loads(event["detail"])
+    assert event["status"] == "groq_call"
+    assert audit["status"] == status and audit["latency_ms"] >= 0
+    assert audit["prompt"] == calls[0]
+    assert audit["response"] == (summary if status == "success" else "")
+    assert "test-only-key" not in event["detail"]

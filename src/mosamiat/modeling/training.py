@@ -87,6 +87,19 @@ def _training_dates(day):
     return start, validation, test, end
 
 
+def revision_keys(frame):
+    """Hash the complete transformed row so corrections and boundary changes survive."""
+    columns = sorted(frame.columns)
+    prefix = hashlib.sha256(repr(columns).encode())
+
+    def key(row):
+        h = prefix.copy()
+        h.update(repr(row).encode())
+        return h.hexdigest()
+
+    return [key(row) for row in frame[columns].itertuples(index=False, name=None)]
+
+
 def historical_inputs(store, city, day, work):
     start, validation, test, end = _training_dates(day)
     dataset, rain_path = archive(city, start, end, work)
@@ -106,10 +119,10 @@ def historical_inputs(store, city, day, work):
     # Store each matured target label at its valid hour. Horizon joins and split
     # purging use these timestamps after readback, independently of upload time.
     frame = pd.concat([values.add_prefix("label_"), features.add_prefix("feature_")], axis=1)
-    frame = frame.assign(label_rain_event=rain, city_id=city.city_id, run_id=identity)
+    frame = frame.assign(label_rain_event=rain, city_id=city.city_id, run_id=city.city_id)
     frame.index.name = "valid_at_utc"
     frame = frame.reset_index()
-    frame["training_row_id"] = identity + "_" + frame.valid_at_utc.dt.strftime("%Y%m%d%H")
+    frame["training_row_id"] = revision_keys(frame)
     actual = (
         _write_verified(
             store,
@@ -118,11 +131,15 @@ def historical_inputs(store, city, day, work):
             "training_row_id",
             "valid_at_utc",
             ["valid_at_utc"],
-            "Historical point-ordered features and matured provider-reference labels.",
+            "Immutable hourly feature and target revisions grouped by city.",
+            version=2,
+            reconcile=True,
+            revisions=True,
         )
         .set_index("valid_at_utc")
         .sort_index()
     )
+    manifest_keys = actual.training_row_id.tolist()
     actual.index = actual.index.as_unit(values.index.unit)
     values = actual[["label_" + col for col in values]].set_axis(values.columns, axis=1)
     features = actual[["feature_" + col for col in features]].set_axis(features.columns, axis=1)
@@ -132,6 +149,11 @@ def historical_inputs(store, city, day, work):
         dataset, reference, city, validation.isoformat(), test.isoformat(), rain
     )
     manifest["provenance"]["feature_store_snapshot"] = identity
+    manifest["provenance"]["training_history_version"] = 2
+    manifest["provenance"]["training_revision_sha256"] = hashlib.sha256(
+        "".join(manifest_keys).encode()
+    ).hexdigest()
+    write_json(work / "training_revision_keys.json", manifest_keys)
     return (
         dataset,
         rain_path,
@@ -178,6 +200,7 @@ def train(store, city, day, work, output):
         {
             "status": "complete" if complete else "incomplete",
             "families": results,
+            "training_revision_keys": read_json(work / "training_revision_keys.json"),
             "sha256": members,
             "timezone": city.timezone,
             "probe_issue_utc": issue.isoformat(),

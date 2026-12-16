@@ -71,18 +71,43 @@ def fit_candidate(city, request, root, store):
         return checksum
 
 
-def run_drift(city, payload, ledger, store, root=Path("data/drift"), trainer=None, *, policy=None):
+def run_drift(
+    city,
+    payload,
+    ledger,
+    store,
+    root=Path("data/drift"),
+    trainer=None,
+    *,
+    policy=None,
+    defer_publication=False,
+):
     decision = checkpoint(ledger, payload, lambda: evaluate(city, payload, ledger, root, policy))
     ledger.log(payload["run_id"], "drift_assessed", f"{decision['drift_count']} crossings")
     result = dict(decision, candidate_sha256="", training_status="not_requested")
-    if decision["request_id"]:
+    if decision["action"] == "cooldown":
+        # The request ID links this event to the original run. Only that run
+        # owns training and can retry a failed registration.
+        result["training_status"] = "cooldown"
+    elif decision["action"] == "retrain":
         try:
             request = decision["request_id"]
-            result["candidate_sha256"] = (
-                trainer(city, request, root)
-                if trainer
-                else fit_candidate(city, request, root, store)
+            previous = next(
+                (
+                    event["detail"]
+                    for event in ledger.history(ledger.path, payload["run_id"])
+                    if event["status"] == "candidate_verified"
+                ),
+                None,
             )
+            if previous is None:
+                previous = (
+                    trainer(city, request, root)
+                    if trainer
+                    else fit_candidate(city, request, root, store)
+                )
+                ledger.log(payload["run_id"], "candidate_verified", previous)
+            result["candidate_sha256"] = previous
             result["training_status"] = "candidate_evaluated"
             ledger.log(payload["run_id"], "retraining_completed", request)
         except Exception as error:
@@ -90,6 +115,8 @@ def run_drift(city, payload, ledger, store, root=Path("data/drift"), trainer=Non
             detail = f"{request}: {type(error).__name__}"
             ledger.log(payload["run_id"], "retraining_failed", detail)
             print(f"{payload['run_id']}: retraining failed ({detail})", file=sys.stderr)
+    if defer_publication:
+        return result
     publish_drift(store, result)
     ledger.log(
         payload["run_id"],

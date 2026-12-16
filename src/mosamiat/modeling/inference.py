@@ -16,7 +16,7 @@ from mosamiat.storage import load_snapshot, read_json
 
 MODEL = "mosamiat_islamabad_random_forest"
 VERSION = 1
-MANIFEST = "1487f5d407c6a4df2c6f5af7e5abd99d9a7abeebd04fb2b6d4b81cfe415ac726"
+MANIFEST = "2860995ca1f53d93373d90707d88719bbc3c7ebed6fa2c9e15695cbaae9cfdbb"
 POLICY_NAME = re.compile(r"policy-(\d{20})-([0-9a-f]{64})\.json")
 
 
@@ -126,8 +126,15 @@ def forecast(history, reference, city, bundle, *, sample=None):
         previous = history.loc[target - pd.Timedelta(hours=48 if h == 24 else 24)]
         for metric in FORECAST_METRICS:
             if metric == "rain_probability":
-                value = manifest["rain_training_event_rate"]
-                model = "training_rain_frequency"
+                if (
+                    "brier" in scores
+                    and scores.loc[(metric, h, "random_forest"), "brier"]
+                    < scores.loc[(metric, h, "seasonal_naive"), "brier"]
+                ):
+                    model, value = MODEL, predictions.at[h, metric]
+                else:
+                    value = manifest["rain_training_event_rate"]
+                    model = "training_rain_frequency"
             else:
                 measure = "circular_mae_deg" if metric == "wind_direction_deg" else "rmse"
                 errors = scores.loc[(metric, h), measure]

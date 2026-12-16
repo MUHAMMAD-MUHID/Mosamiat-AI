@@ -9,10 +9,11 @@ from pathlib import Path
 import pandas as pd
 
 from mosamiat.agents.alerts import RULE_VERSION, forecast_hours, new_episodes
-from mosamiat.agents.weather_report import render
+from mosamiat.agents.weather_report import add_groq_summary, render
 from mosamiat.collect import CollectionError
 
 HOURLY_GROUPS = {
+    "mosamiat_agent_audit",
     "mosamiat_hourly_features",
     "mosamiat_forecast_ledger",
     "mosamiat_weather_bulletins",
@@ -75,7 +76,7 @@ class Ledger:
         run_id = payload["run_id"]
         issued = pd.Timestamp(payload["issued_at_utc"])
         day = issued.tz_convert(city.timezone).date().isoformat()
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT content FROM bulletins WHERE run_id=?", (run_id,)).fetchone()
             if row:
@@ -103,6 +104,18 @@ class Ledger:
                 if triggered
             ]
             report = render(city, payload, forecast_hours(payload), alerts) if reasons else ""
+            if report:
+                report, audit = add_groq_summary(report)
+                if audit is not None:
+                    db.execute(
+                        "INSERT INTO events VALUES (?, ?, ?, ?)",
+                        (
+                            run_id,
+                            pd.Timestamp.now(tz="UTC").isoformat(),
+                            "groq_call",
+                            json.dumps(audit, ensure_ascii=False),
+                        ),
+                    )
             result = dict(
                 run_id=run_id,
                 city_id=city.city_id,
@@ -163,6 +176,23 @@ def publish_bulletin(store, result, *, reconcile=False):
         "issued_at_utc",
         ["issued_at_utc"],
         "Forecast alerts and weather report decisions per hourly run.",
+        reconcile=reconcile,
+    )
+
+
+def publish_groq_call(store, run_id, event, *, reconcile=False):
+    audit = json.loads(event["detail"])
+    audit["prompt"] = json.dumps(audit["prompt"], ensure_ascii=False)
+    frame = pd.DataFrame([dict(audit, run_id=run_id, called_at_utc=event["at_utc"])])
+    frame["called_at_utc"] = pd.to_datetime(frame.called_at_utc, utc=True)
+    _write_verified(
+        store,
+        frame,
+        "mosamiat_groq_calls",
+        "run_id",
+        "called_at_utc",
+        ["called_at_utc"],
+        "Groq weather report prompts, responses, latency and outcomes.",
         reconcile=reconcile,
     )
 
@@ -240,11 +270,21 @@ def _clear_hourly_execution(group, name):
 
 
 def _write_verified(
-    store, frame, name, key, event_time, timestamps, description, *, reconcile=False
+    store,
+    frame,
+    name,
+    key,
+    event_time,
+    timestamps,
+    description,
+    *,
+    reconcile=False,
+    version=1,
+    revisions=False,
 ):
     group = store.get_or_create_feature_group(
         name=name,
-        version=1,
+        version=version,
         primary_key=[key],
         event_time=event_time,
         online_enabled=False,
@@ -255,13 +295,17 @@ def _write_verified(
     if list(group.primary_key) != [key] or group.event_time != event_time:
         raise CollectionError(f"Incompatible {name} keys")
 
-    def read():
+    def read(keys=None):
         print(f"Reading back {name}", flush=True)
+        predicate = group.run_id == frame.run_id.iloc[0] if keys is None else group[key].isin(keys)
         actual = (
             group.select_all()
-            .filter(group.run_id == frame.run_id.iloc[0])
+            .filter(predicate)
             .read(read_options={"arrow_flight_config": {"timeout": 90}})
         )
+        if revisions and not actual.empty:
+            # Multiple revisions can coexist. Only this snapshot's exact keys are eligible.
+            actual = actual.loc[actual[key].isin(frame[key] if keys is None else keys)].copy()
         if not actual.empty:
             for column in timestamps:
                 actual[column] = pd.to_datetime(actual[column], utc=True)
@@ -286,16 +330,21 @@ def _write_verified(
         previous_execution = _clear_hourly_execution(group, name)
 
     pending = frame
-    if reconcile:
+    prior = None
+    if revisions and (frame[key].duplicated().any() or frame.run_id.nunique() != 1):
+        raise CollectionError("Expected unique revision keys for one city")
+    if reconcile and (not revisions or group.id is not None):
         actual = read()
         if not actual.empty:
             matching = frame.loc[frame[key].isin(actual[key])]
             verify(matching, actual)
+            prior = actual
             pending = frame.loc[~frame[key].isin(actual[key])]
             if pending.empty:
                 print(f"{name}: verified existing {len(actual)} rows", flush=True)
                 return actual
     print(f"Publishing {len(pending)} rows to {name}", flush=True)
+    started = time.perf_counter()
     job, _ = _materialization_api(
         name,
         "insert or materialization start",
@@ -321,6 +370,52 @@ def _write_verified(
                     f"{name} retry was blocked by an active execution"
                 ) from error
             _wait_for_materialization(job, name, execution_id=execution.id)
-    actual = read()
+    if revisions and prior is not None and len(pending) <= 128:
+        # Verified immutable rows need no second full read after a small append.
+        actual = pd.concat([prior, read(pending[key].tolist())], ignore_index=True)
+    else:
+        actual = read()
     verify(frame, actual)
+    print(
+        f"Verified {name} rows={len(pending)} elapsed_s={time.perf_counter() - started:.1f}",
+        flush=True,
+    )
     return actual
+
+
+def publish_audit(store, bulletin, drift, events, *, reconcile=False):
+    """One verified record per issue, with complete agent payloads including failed calls."""
+    calls = [
+        {"called_at_utc": e["at_utc"], **json.loads(e["detail"])}
+        for e in events
+        if e["status"] == "groq_call"
+    ]
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
+
+    frame = pd.DataFrame(
+        [
+            dict(
+                run_id=bulletin["run_id"],
+                city_id=bulletin["city_id"],
+                issued_at_utc=pd.Timestamp(bulletin["issued_at_utc"]),
+                report_trigger=bulletin["report_trigger"],
+                bulletin_json=encode(bulletin),
+                call_count=len(calls),
+                calls_json=encode(calls),
+                drift_status=drift.get("monitoring_status", "assessed"),
+                drift_json=encode(drift),
+            )
+        ]
+    )
+    _write_verified(
+        store,
+        frame,
+        "mosamiat_agent_audit",
+        "run_id",
+        "issued_at_utc",
+        ["issued_at_utc"],
+        "Hourly bulletin, all LLM calls and drift decisions.",
+        reconcile=reconcile,
+    )

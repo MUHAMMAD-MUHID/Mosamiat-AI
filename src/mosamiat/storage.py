@@ -183,6 +183,8 @@ def connection_settings():
 
 def connect_project():
     settings = connection_settings()
+    if settings["PROJECT"] != "Mosamiat" or settings["HOST"] != "eu-west.cloud.hopsworks.ai":
+        raise CollectionError("Expected Mosamiat in EU West")
     host = settings["HOST"]
     # The SDK defaults to /tmp, which does not exist on many Windows machines.
     identity = hashlib.sha256(f"{host}/{settings['PROJECT']}".encode()).hexdigest()[:16]
@@ -195,6 +197,8 @@ def connect_project():
         host=host,
         cert_folder=str(cert_folder.resolve()),
     )
+    if int(project.id) != 62607:
+        raise CollectionError("Unexpected Hopsworks project. Expected Mosamiat 62607")
     configure_project_certificates()
     return project
 

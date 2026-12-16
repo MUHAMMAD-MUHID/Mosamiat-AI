@@ -69,6 +69,8 @@ def fit(
     rain_events: pd.Series,
     validation_start: pd.Timestamp,
     warmup: int,
+    *,
+    parameters=None,
 ) -> ForecastForest:
     if not features.index.equals(values.index) or not values.index.equals(rain_events.index):
         raise CollectionError("Features, reference values and rain events must align")
@@ -112,11 +114,12 @@ def fit(
         if metric == "wind_direction_deg":
             radians = np.deg2rad(target)
             target = np.column_stack([np.sin(radians), np.cos(radians)])
+        options = PARAMETERS if parameters is None else parameters[metric]
         if metric == "rain_probability":
-            estimator = RandomForestClassifier(**PARAMETERS)
+            estimator = RandomForestClassifier(**options)
             target = target.astype(np.uint8)
         else:
-            estimator = RandomForestRegressor(**PARAMETERS)
+            estimator = RandomForestRegressor(**options)
         estimators[metric] = estimator.fit(matrix[valid], target)
     last_direction = (
         training.wind_direction_deg.where(training.wind_speed_mps > 0).dropna().iloc[-1]

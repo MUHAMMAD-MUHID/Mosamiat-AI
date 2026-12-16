@@ -14,9 +14,10 @@ from mosamiat.modeling.baseline import FORECAST_METRICS
 from mosamiat.modeling.inference import MODEL, recent_history
 
 
+@pytest.mark.parametrize("batch", [True, False])
 @pytest.mark.parametrize("use_active", [False, True])
 def test_live_graph_replays_prepared_forecast_after_publication_failure(
-    tmp_path, monkeypatch, use_active
+    tmp_path, monkeypatch, use_active, batch
 ):
     graph = pytest.importorskip("mosamiat.agents.graph")
     with httpx.Client(
@@ -87,6 +88,7 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
         project,
         lambda: now,
         publish_inputs=publish_inputs,
+        batch_audit=batch,
         checkpoint_forecast=lambda: checkpoint(
             [item["status"] for item in ledger.history(ledger.path, "hourly")]
         ),
@@ -136,6 +138,7 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     groups = {
         "mosamiat_forecast_ledger": group,
         "mosamiat_weather_bulletins": bulletins,
+        "mosamiat_agent_audit": bulletins,
         "mosamiat_drift_log": drift_group,
     }
     project.return_value.get_feature_store.return_value.get_or_create_feature_group.side_effect = (
@@ -147,7 +150,10 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
     assert checkpoint.call_args.args[0][-1] == "forecast_completed"
     assert read.call_count == 5
     events = ledger.history(ledger.path, "hourly")
-    assert [e["detail"] for e in events if e["status"] == "node_started"][-6:] == [
+    nodes = [e["detail"] for e in events if e["status"] == "node_started"]
+    if batch:
+        assert nodes.pop() == "save_audit"
+    assert nodes[-6:] == [
         "forecast",
         "save_forecasts",
         "save_forecasts",
@@ -156,10 +162,17 @@ def test_live_graph_replays_prepared_forecast_after_publication_failure(
         "drift",
     ]
     assert "daily" in bulletins.insert.call_args.args[0].iloc[0].report_trigger.split("+")
-    assert drift_group.insert.call_args.args[0].iloc[0].run_id == "hourly"
+    assert publish_inputs.call_args.args[1]["raw_valid_at_utc"] == history.index[-1].isoformat()
+    if batch:
+        drift_group.insert.assert_not_called()
+        bulletins.insert.assert_called_once()
+        decision = json.loads(bulletins.insert.call_args.args[0].iloc[0].drift_json)
+    else:
+        decision = drift_group.insert.call_args.args[0].iloc[0].to_dict()
+    assert decision["run_id"] == "hourly"
     if use_active:
         assert state["drift_result"]["training_status"] == "failed"
-        assert drift_group.insert.call_args.args[0].iloc[0].training_status == "failed"
+        assert decision["training_status"] == "failed"
     loader.assert_called_once()
     assert publish_inputs.call_args.args[1]["input_features"] == (
         forest.predict.call_args.args[0][manifest["features"]].iloc[0].to_dict()

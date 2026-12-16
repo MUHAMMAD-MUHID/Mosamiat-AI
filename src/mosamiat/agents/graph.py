@@ -15,7 +15,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
 
 from mosamiat.agents.alerts import evaluate, forecast_hours
-from mosamiat.agents.ledger import Ledger, MaterializationError, publish, publish_bulletin
+from mosamiat.agents.ledger import (
+    Ledger,
+    MaterializationError,
+    publish,
+    publish_bulletin,
+    publish_groq_call,
+)
 from mosamiat.agents.retraining import run_drift
 from mosamiat.backfill import digest
 from mosamiat.collect import City, CollectionError, collect
@@ -72,6 +78,7 @@ def build_graph(
     publish_inputs=None,
     trainer=None,
     checkpoint_forecast=None,
+    batch_audit=False,
 ):
     def require_active_hour(state):
         expires_at = state.get("expires_at")
@@ -121,6 +128,11 @@ def build_graph(
         inputs = {}
         if publish_inputs is not None:
             selected = sample[bundle[1]["features"]].iloc[0]
+            inputs["raw_hour"] = {
+                key: float(value) if pd.notna(value) else None
+                for key, value in history.iloc[-1].items()
+            }
+            inputs["raw_valid_at_utc"] = history.index[-1].isoformat()
             inputs["input_features"] = {
                 key: float(value) if pd.notna(value) else None for key, value in selected.items()
             }
@@ -177,9 +189,14 @@ def build_graph(
 
     def weather_report(state):
         bulletin = ledger.bulletin(city, state["payload"], state["alerts"])
+        if batch_audit:
+            return {"bulletin": bulletin}
         store = project().get_feature_store()
+        run_id = state["run_id"]
+        statuses = {event["status"] for event in ledger.history(ledger.path, run_id)}
+        ledger.log(run_id, "bulletin_write_started", "Publishing saved bulletin")
         try:
-            publish_bulletin(store, bulletin, reconcile=state.get("retry", False))
+            publish_bulletin(store, bulletin, reconcile="bulletin_write_started" in statuses)
         except MaterializationError as error:
             if checkpoint_forecast is None:
                 raise
@@ -187,6 +204,16 @@ def build_graph(
             print(f"::warning::{state['run_id']}: {error}", file=sys.stderr)
             return {"bulletin_status": "publish_failed"}
         ledger.log(state["run_id"], "bulletin_verified", bulletin["report_trigger"])
+        for event in ledger.history(ledger.path, state["run_id"]):
+            if event["status"] == "groq_call":
+                try:
+                    ledger.log(run_id, "audit_write_started", "Publishing saved call")
+                    publish_groq_call(
+                        store, run_id, event, reconcile="audit_write_started" in statuses
+                    )
+                except Exception as error:
+                    ledger.log(state["run_id"], "groq_audit_publish_failed", type(error).__name__)
+                break
         return {"bulletin": bulletin, "bulletin_status": "verified"}
 
     def drift(state):
@@ -212,9 +239,41 @@ def build_graph(
                 raise CollectionError("Missing drift profile for the forecast serving selection")
         return {
             "drift_result": run_drift(
-                city, payload, ledger, project().get_feature_store(), trainer=trainer, policy=policy
+                city,
+                payload,
+                ledger,
+                project().get_feature_store(),
+                trainer=trainer,
+                policy=policy,
+                defer_publication=batch_audit,
             )
         }
+
+    def save_audit(state):
+        from mosamiat.agents.ledger import publish_audit
+
+        run_id = state["run_id"]
+        events = ledger.history(ledger.path, run_id)
+        # A recovered drift check may legitimately supersede a failure record.
+        fingerprint = hashlib.sha256(
+            json.dumps(state["drift_result"], sort_keys=True).encode()
+        ).hexdigest()
+        previous = next(
+            (e["detail"] for e in reversed(events) if e["status"] == "audit_batch_started"), None
+        )
+        retry = previous == fingerprint
+        ledger.log(run_id, "audit_batch_started", fingerprint)
+        publish_audit(
+            project().get_feature_store(),
+            state["bulletin"],
+            state["drift_result"],
+            events,
+            reconcile=retry,
+        )
+        ledger.log(run_id, "bulletin_verified", state["bulletin"]["report_trigger"])
+        if state["drift_result"].get("monitoring_status") != "failed":
+            ledger.log(run_id, "drift_verified", str(state["drift_result"]["drift_count"]))
+        return {"status": "verified"}
 
     def audited(name, node):
         def run(state):
@@ -249,7 +308,14 @@ def build_graph(
     graph.add_edge("save_forecasts", "alert")
     graph.add_edge("alert", "weather_report")
     graph.add_edge("weather_report", "drift")
-    graph.add_edge("drift", END)
+    if batch_audit:
+        graph.add_node(
+            "save_audit", audited("save_audit", save_audit), retry_policy=publication_retry
+        )
+        graph.add_edge("drift", "save_audit")
+        graph.add_edge("save_audit", END)
+    else:
+        graph.add_edge("drift", END)
     return graph.compile()
 
 
@@ -261,7 +327,7 @@ def main(argv=None):
     )
     mode.add_argument("--retry", help="Republish the original prepared forecast by run ID")
     mode.add_argument("--history", metavar="RUN_ID", help="Read the local event history as JSON")
-    parser.add_argument("--ledger", type=Path, default=Path("data/forecasts/ledger.sqlite3"))
+    parser.add_argument("--ledger", type=Path, default=Path("data/forecasts/62607/ledger.sqlite3"))
     args = parser.parse_args(argv)
     if args.history is not None:
         events = Ledger.history(args.ledger, args.history)
@@ -280,6 +346,7 @@ def main(argv=None):
             city,
             ledger,
             project,
+            batch_audit=True,
             trainer=lambda city, request, root: train_on_drift(project(), city, request, root),
         )
         state = graph.invoke(

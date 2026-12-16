@@ -31,6 +31,7 @@ def evaluate(
     test_start: str | None = None,
     *,
     prepared: TrainingData | None = None,
+    tune=False,
 ) -> dict:
     try:
         from mosamiat.modeling.lstm import fit
@@ -57,13 +58,18 @@ def evaluate(
     if prepared is not None:
         fit_test = validation
         fit_validation = reference.values.index[reference.values.index.get_loc(validation) * 4 // 5]
-    model, history, best_epoch = fit(
-        reference.values,
-        rain,
-        fit_validation,
-        fit_test,
-        city.timezone,
-    )
+    if tune:
+        from mosamiat.modeling.tuning import select_lstm
+
+        fit_validation = validation - pd.DateOffset(years=1)
+        fit_test = validation
+        model, history, best_epoch, manifest["search"] = select_lstm(
+            reference.values, rain, fit_validation, fit_test, city.timezone
+        )
+    else:
+        model, history, best_epoch = fit(
+            reference.values, rain, fit_validation, fit_test, city.timezone
+        )
     issues = cases.index.get_level_values("reference_at_utc").unique()
     wide = model.predict(reference.values, issues)
     cases["lstm"] = aligned_predictions(cases, wide)
