@@ -1,6 +1,66 @@
 """Render the verified forecast and alert evidence in the city's local time."""
 
+import os
+import time
+
+import httpx
 import pandas as pd
+
+
+def add_groq_summary(report):
+    """Return the bulletin and an audit record for a configured Groq call."""
+    key = os.getenv("GROQ_API_KEY", "").strip()
+    if not key:
+        return report, None
+
+    model = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b"
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Write one short plain-text opening paragraph for this weather bulletin. "
+                "Use only the supplied forecast, describe conditions as predictions, and "
+                "do not add figures, times, warnings, advice, links or Markdown."
+            ),
+        },
+        {"role": "user", "content": report},
+    ]
+    started = time.monotonic()
+    summary = ""
+    try:
+        response = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model, "messages": messages, "max_completion_tokens": 512},
+            timeout=4.0,
+        )
+        response.raise_for_status()
+        choice = response.json()["choices"][0]
+        content = choice["message"]["content"]
+        if choice["finish_reason"] != "stop" or not isinstance(content, str):
+            raise ValueError("Incomplete Groq response")
+        summary = " ".join(content.replace(key, "[redacted]").split())
+        if not summary or len(summary) > 500 or any(char in summary for char in "<>[]`"):
+            raise ValueError("Invalid Groq summary")
+        status = "success"
+    except httpx.HTTPStatusError as error:
+        status = f"http_{error.response.status_code}"
+    except httpx.RequestError:
+        status = "request_failed"
+    except (ValueError, KeyError, IndexError, TypeError):
+        status = "invalid_response"
+
+    audit = {
+        "model": model,
+        "prompt": messages,
+        "response": summary if status == "success" else "",
+        "latency_ms": round((time.monotonic() - started) * 1000),
+        "status": status,
+    }
+    if status == "success":
+        heading, body = report.split("\n\n", 1)
+        report = f"{heading}\n\n{summary}\n\n{body}"
+    return report, audit
 
 
 def render(city, payload, hours, alerts):

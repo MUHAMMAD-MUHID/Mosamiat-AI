@@ -141,6 +141,8 @@ def fit(
     test: pd.Timestamp,
     timezone: str,
     settings: Settings = Settings(),
+    *,
+    refit=False,
 ) -> tuple[Forecaster, pd.DataFrame, int]:
     if min(settings.max_epochs, settings.patience, settings.batch_size, settings.hidden_size) < 1:
         raise CollectionError("LSTM settings must be positive")
@@ -151,6 +153,8 @@ def fit(
     # Exclude the entire test period before fitting or choosing the best epoch.
     frame = channels(values.loc[values.index < test])
     split = frame.index.get_loc(validation)
+    if refit:
+        split = len(frame)
     prep = Preprocessing.fit(frame.iloc[:split], rain.iloc[:split], timezone)
     inputs = prep.inputs(frame)
     targets = torch.from_numpy(
@@ -162,8 +166,8 @@ def fit(
         )
     )
     train = HourlyWindows(inputs, targets, 0, split)
-    valid = HourlyWindows(inputs, targets, split, len(frame))
-    for fold in (train, valid):
+    valid = None if refit else HourlyWindows(inputs, targets, split, len(frame))
+    for fold in [train] if refit else [train, valid]:
         if not torch.isfinite(targets[fold.start + 1 : fold.stop + HOURS]).any(dim=0).all():
             raise CollectionError(
                 "Every forecast channel needs usable labels in each training/validation fold"
@@ -187,7 +191,9 @@ def fit(
 def train_epochs(model, train, valid, settings):
     optimizer = torch.optim.Adam(model.parameters(), lr=settings.learning_rate)
     train_loader = DataLoader(train, batch_size=settings.batch_size, shuffle=True)
-    valid_loader = DataLoader(valid, batch_size=settings.batch_size, shuffle=False)
+    valid_loader = (
+        None if valid is None else DataLoader(valid, batch_size=settings.batch_size, shuffle=False)
+    )
     best_loss, best_epoch = np.inf, 0
     history = []
     for epoch in range(1, settings.max_epochs + 1):
@@ -203,6 +209,12 @@ def train_epochs(model, train, valid, settings):
             optimizer.step()
             train_sum += total.item()
             train_weight += count.item()
+        if valid_loader is None:
+            loss = train_sum / train_weight
+            if not np.isfinite(loss):
+                raise CollectionError("Non-finite LSTM refit loss")
+            history.append({"epoch": epoch, "training_loss": loss})
+            continue
         model.eval()
         val_sum = val_weight = 0.0
         with torch.inference_mode():
@@ -220,5 +232,7 @@ def train_epochs(model, train, valid, settings):
             best_loss, best_epoch, weights = loss, epoch, deepcopy(model.state_dict())
         elif epoch - best_epoch >= settings.patience:
             break
+    if valid_loader is None:
+        return pd.DataFrame(history).set_index("epoch"), settings.max_epochs
     model.load_state_dict(weights)
     return pd.DataFrame(history).set_index("epoch"), best_epoch

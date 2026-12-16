@@ -34,7 +34,10 @@ permissions:
 
 jobs:
   run:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (vars.MOSAMIAT_LIVE == 'enabled' || github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && !inputs.slot_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     concurrency:
@@ -56,7 +59,7 @@ jobs:
         if: env.PIPELINE == 'check'
         run: |
           uv run --no-sync ruff check src tests
-          uv run --no-sync pytest -q tests/test_collect.py tests/test_scheduled.py tests/test_forecast_agent.py tests/test_drift.py tests/test_registry.py
+          uv run --no-sync pytest -q tests/test_collect.py tests/test_scheduled.py tests/test_forecast_agent.py tests/test_drift.py tests/test_registry.py tests/test_weather_bulletin.py tests/test_storage.py
           node --test dispatch/worker.test.mjs
       - name: Run scheduled pipeline
         if: env.PIPELINE != 'check'

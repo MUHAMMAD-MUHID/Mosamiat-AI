@@ -215,14 +215,24 @@ def publish_inputs(store, payload, *, reconcile=False):
         source_sha256=payload["source_sha256"],
         evaluation_sha256=payload["evaluation_sha256"],
     )
+    version = 1
+    timestamps = ["reference_at_utc", "retrieved_at_utc"]
+    if "raw_hour" in payload:
+        version = 2
+        raw = pd.DataFrame([payload["raw_hour"]], dtype=float).add_prefix("raw_")
+        frame = pd.concat([frame, raw], axis=1)
+        frame["raw_valid_at_utc"] = pd.Timestamp(payload["raw_valid_at_utc"])
+        frame["raw_source_kind"] = "provider_forecast"
+        timestamps.append("raw_valid_at_utc")
     _write_verified(
         store,
         frame,
         "mosamiat_hourly_features",
         "run_id",
         "reference_at_utc",
-        ["reference_at_utc", "retrieved_at_utc"],
+        timestamps,
         "Past-only feature row used by the forecast model.",
+        version=version,
         reconcile=reconcile,
     )
 
@@ -273,6 +283,7 @@ def hourly(project, city, work, retry, *, reference=None):
         publish_inputs=publish_inputs,
         trainer=trainer,
         checkpoint_forecast=ledger.save,
+        batch_audit=True,
     )
 
     def issue(run_id, reference, replay, *, expires_at=None):

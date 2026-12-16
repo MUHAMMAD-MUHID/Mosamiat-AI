@@ -109,6 +109,8 @@ def _read_bundle(bundle, city):
 
 def _cloud_outlook(city, cache):
     settings = connection_settings()
+    if settings["PROJECT"] != "Mosamiat" or settings["HOST"] != "eu-west.cloud.hopsworks.ai":
+        raise CollectionError("Wrong dashboard project")
     with httpx.Client(
         base_url=f"https://{settings['HOST']}/hopsworks-api/api/project/",
         headers={"Authorization": f"ApiKey {settings['API_KEY']}"},
@@ -123,6 +125,8 @@ def _fetch_checkpoint(client, project, city, cache):
         .raise_for_status()
         .json()["projectId"]
     )
+    if project_id != 62607 and project == "Mosamiat":
+        raise CollectionError("Unexpected dashboard project")
     folder = f"Resources/mosamiat_{city.city_id}/ledgers"
     dataset = f"{project_id}/dataset"
     listing = (
@@ -164,6 +168,9 @@ def _fetch_checkpoint(client, project, city, cache):
 
 
 def load_outlook(city, cache=Path("data/dashboard"), local=Path("data/forecasts/ledger.sqlite3")):
+    if cache == Path("data/dashboard"):
+        cache = cache / "62607"
+        local = Path("data/forecasts/62607/ledger.sqlite3")
     cache = cache / city.city_id
     with _CACHE_LOCK:
         try:

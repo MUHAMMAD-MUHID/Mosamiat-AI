@@ -32,18 +32,22 @@ def test_host_rejects_invalid_settings_without_echoing_them(host):
 
 def test_connect_normalizes_url_and_uses_ignored_windows_certificate_directory(monkeypatch):
     login = MagicMock()
+    login.return_value.id = 62607
     monkeypatch.setitem(sys.modules, "hopsworks", SimpleNamespace(login=login))
     monkeypatch.setitem(sys.modules, "dotenv", SimpleNamespace(load_dotenv=MagicMock()))
     monkeypatch.setattr("mosamiat.storage.configure_project_certificates", MagicMock())
     for name, value in {
         "API_KEY": "test-only-key",
-        "PROJECT": "test-project",
-        "HOST": "https://instance.example.com/",
+        "PROJECT": "Mosamiat",
+        "HOST": "https://eu-west.cloud.hopsworks.ai/",
     }.items():
         monkeypatch.setenv(f"HOPSWORKS_{name}", value)
     assert connect() is login.return_value.get_feature_store.return_value
     settings = login.call_args.kwargs
-    assert settings["host"] == "instance.example.com"
+    assert settings["host"] == "eu-west.cloud.hopsworks.ai"
+    login.return_value.id = 59511
+    with pytest.raises(CollectionError, match="Unexpected Hopsworks project"):
+        connect()
     assert Path(settings["cert_folder"]).parent == (Path.cwd() / ".cache" / "hopsworks").resolve()
 
 

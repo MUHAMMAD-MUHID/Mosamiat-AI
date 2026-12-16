@@ -33,6 +33,7 @@ def evaluate(
     test_start: str | None = None,
     *,
     prepared: TrainingData | None = None,
+    tune=False,
 ) -> dict:
     try:
         import joblib
@@ -57,7 +58,14 @@ def evaluate(
     reference.protect_output(dataset, output)
     validation = pd.Timestamp(manifest["validation_start_utc"])
     warmup = max(2, max(definitions["lags_hours"]), max(definitions["rolling_hours"]))
-    forest = fit(features, reference.values, rain, validation, warmup)
+    parameters = None
+    if tune:
+        from mosamiat.modeling.tuning import select_forest
+
+        parameters, manifest["search"] = select_forest(
+            features, reference.values, rain, validation, warmup
+        )
+    forest = fit(features, reference.values, rain, validation, warmup, parameters=parameters)
 
     # Predict once per distinct issue, then align all models on the benchmark keys.
     issues = cases.index.get_level_values("reference_at_utc").unique()
@@ -93,7 +101,7 @@ def evaluate(
         feature_definitions=definitions,
         timezone=city.timezone,
         features=forest.columns,
-        parameters=PARAMETERS,
+        parameters=parameters or PARAMETERS,
         sklearn_version=version("scikit-learn"),
         training_issue_counts=forest.training_counts,
         warmup_hours=warmup,

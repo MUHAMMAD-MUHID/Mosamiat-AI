@@ -205,6 +205,9 @@ def verified_forest(directory: Path, manifest_hash: str) -> ForecastForest:
         or set(forest.estimators) != set(FORECAST_METRICS)
     ):
         raise CollectionError("Model input or output fields differ from the evaluation schema")
+    # Pin prediction order for reproducible registry comparisons across workers.
+    for estimator in forest.estimators.values():
+        estimator.n_jobs = 1
     return forest
 
 

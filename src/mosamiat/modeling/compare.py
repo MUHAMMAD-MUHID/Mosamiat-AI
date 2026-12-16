@@ -111,7 +111,12 @@ def promotion(registry, city, evaluation, candidates, active):
         if key in models:
             panel["incumbent"] = forecasts[checksum].reindex(panel.index)
         elif metric == "rain_probability":
-            panel["incumbent"] = manifest["rain_training_event_rate"]
+            rain_scores = legacy_errors.loc[(metric, horizon), "brier"]
+            panel["incumbent"] = (
+                forecasts[MANIFEST].reindex(panel.index)
+                if rain_scores.random_forest < rain_scores.seasonal_naive
+                else manifest["rain_training_event_rate"]
+            )
         else:
             measure = LOSS.get(metric, "rmse")
             scores = legacy_errors.loc[(metric, horizon), measure]

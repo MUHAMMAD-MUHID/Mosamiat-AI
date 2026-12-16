@@ -399,3 +399,107 @@ def test_promotion_updates_serving_only_when_gate_changes_selection(tmp_path, mo
     assert saved == policy
     scheduled.register_and_promote(project, CITY, path, 8)
     assert read_policy(api, CITY) == (policy, checksum)
+
+
+def test_history_only_sends_new_or_revised_hours():
+    from unittest.mock import MagicMock
+
+    from mosamiat.agents.ledger import _write_verified
+    from mosamiat.modeling.training import revision_keys
+
+    store = MagicMock()
+    group = store.get_or_create_feature_group.return_value
+    group.primary_key = ["id"]
+    group.event_time = "hour"
+    group.id = None
+    records = []
+
+    def insert(rows, **kwargs):
+        records.append(rows.copy())
+        group.id = 42
+        return None, None
+
+    group.insert.side_effect = insert
+    group.select_all.return_value.filter.return_value.read.side_effect = lambda **kw: pd.concat(
+        records
+    )
+    hours = pd.date_range("2024-01-01", periods=13824, tz="UTC", freq="h")
+    original = pd.DataFrame(dict(hour=hours, run_id="islamabad", value=range(len(hours))))
+
+    def sync(frame):
+        frame = frame.assign(id=revision_keys(frame))
+        actual = _write_verified(
+            store,
+            frame,
+            "history",
+            "id",
+            "hour",
+            ["hour"],
+            "test",
+            version=2,
+            reconcile=True,
+            revisions=True,
+        )
+        pd.testing.assert_frame_equal(
+            frame.sort_values("hour").reset_index(drop=True),
+            actual.sort_values("hour").reset_index(drop=True),
+        )
+
+    sync(original)
+    tomorrow = original.copy()
+    tomorrow.hour += pd.Timedelta(days=1)
+    tomorrow.value += 24
+    sync(tomorrow)
+    sync(tomorrow)
+    tomorrow.loc[500, "value"] = -1
+    sync(tomorrow)
+    sync(original)
+    assert [len(rows) for rows in records] == [13824, 24, 1]
+    assert [len(c.args[0]) for c in group["id"].isin.call_args_list] == [24, 1]
+
+
+def test_audit_preserves_failed_calls_and_drift_failure(monkeypatch):
+    from mosamiat.agents import ledger
+
+    writer = Mock()
+    monkeypatch.setattr(ledger, "_write_verified", writer)
+    stamp = "2026-11-27T01:00:00Z"
+    bulletin = dict(run_id="a", city_id="islamabad", issued_at_utc=stamp, report_trigger="daily")
+    calls = [
+        dict(
+            status="groq_call",
+            at_utc=stamp,
+            detail=json.dumps(dict(prompt=["weather"], response="", latency_ms=17, status=status)),
+        )
+        for status in ("failed", "ok")
+    ]
+    ledger.publish_audit(Mock(), bulletin, dict(monitoring_status="failed"), calls)
+    writer.assert_called_once()
+    row = writer.call_args.args[1].iloc[0]
+    assert row.drift_status == "failed"
+    assert [c["status"] for c in json.loads(row.calls_json)] == ["failed", "ok"]
+
+
+def test_input_v2_keeps_raw_values_and_old_runs_keep_v1(monkeypatch):
+    writer = Mock()
+    monkeypatch.setattr(scheduled, "_write_verified", writer)
+    payload = dict(
+        input_features={"temperature_lag": 11.0},
+        run_id="one",
+        city_id="islamabad",
+        reference_at_utc="2026-12-01T10:00Z",
+        retrieved_at_utc="2026-12-01T10:01Z",
+        source_sha256="a",
+        evaluation_sha256="b",
+    )
+    scheduled.publish_inputs(Mock(), payload, reconcile=True)
+    assert writer.call_args.kwargs["version"] == 1
+    payload.update(
+        raw_valid_at_utc="2026-12-01T09:00Z", raw_hour={"temperature_c": 11.0, "ozone": None}
+    )
+    scheduled.publish_inputs(Mock(), payload)
+    assert writer.call_args.kwargs["version"] == 2
+    row = writer.call_args.args[1].iloc[0]
+    assert row.raw_temperature_c == 11 and pd.isna(row.raw_ozone)
+    assert row.raw_valid_at_utc == row.reference_at_utc - pd.Timedelta(hours=1)
+    assert row.raw_source_kind == "provider_forecast"

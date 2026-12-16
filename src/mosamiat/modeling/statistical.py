@@ -31,7 +31,24 @@ def daily_terms(times: pd.DatetimeIndex) -> pd.DataFrame:
     )
 
 
-def fit(training: pd.Series) -> dict[str, float]:
+def design_terms(times, annual=False):
+    frame = daily_terms(times)
+    if annual:
+        angle = (
+            2
+            * np.pi
+            * ((times - pd.Timestamp("2000-01-01", tz="UTC")) / pd.Timedelta(days=365.2425))
+        )
+        for k in (1, 2):
+            frame[f"year_sin{k}"] = np.sin(k * angle)
+            frame[f"year_cos{k}"] = np.cos(k * angle)
+        for daily in ("sin24", "cos24"):
+            for term in ("year_sin1", "year_cos1"):
+                frame[daily + term] = frame[daily] * frame[term]
+    return frame
+
+
+def fit(training: pd.Series, *, annual=False) -> dict[str, float]:
     observed = training.dropna()
     if len(observed) < MIN_OBSERVATIONS or observed.index.hour.nunique() < 24:
         raise CollectionError(
@@ -45,7 +62,7 @@ def fit(training: pd.Series) -> dict[str, float]:
     except ImportError as error:
         raise CollectionError("Install the modeling extra to fit SARIMAX") from error
     training = training.asfreq("h")
-    model = SARIMAX(training, order=(1, 0, 0), trend="n", exog=daily_terms(training.index))
+    model = SARIMAX(training, order=(1, 0, 0), trend="n", exog=design_terms(training.index, annual))
     result = model.fit(disp=False, maxiter=200)
     if not result.mle_retvals["converged"] or not np.isfinite(result.params).all():
         raise CollectionError(f"{training.name}: SARIMAX parameter estimation failed to converge")
@@ -58,7 +75,8 @@ def predict(history: pd.Series, keys: pd.MultiIndex, params: dict[str, float]) -
         raise CollectionError("Prediction history must contain unique chronological hours")
     issues = keys.get_level_values("reference_at_utc")
     targets = keys.get_level_values("target_at_utc")
-    design = daily_terms(targets)
+    annual = "year_sin1" in params
+    design = design_terms(targets, annual)
     beta = np.array([params[col] for col in design])
     forecasts = design.to_numpy() @ beta
     observed = history.dropna()
@@ -67,7 +85,7 @@ def predict(history: pd.Series, keys: pd.MultiIndex, params: dict[str, float]) -
     positions = observed.index.searchsorted(issues, side="left") - 1
     known = positions >= 0
     last = observed.iloc[positions[known]]
-    residual = last.to_numpy() - daily_terms(last.index).to_numpy() @ beta
+    residual = last.to_numpy() - design_terms(last.index, annual).to_numpy() @ beta
     steps = (targets[known] - last.index) // pd.Timedelta(hours=1)
     forecasts[known] += residual * np.power(params["ar.L1"], steps)
     if history.name == "humidity_pct":
@@ -83,6 +101,7 @@ def evaluate(
     test_start: str | None = None,
     *,
     prepared: TrainingData | None = None,
+    tune=False,
 ) -> dict:
     if prepared is None:
         reference = load_reference(dataset, city)
@@ -97,7 +116,13 @@ def evaluate(
     for metric in METRICS:
         series = reference.values[metric]
         training = series[series.index < validation]
-        params = fit(training)
+        if tune:
+            from mosamiat.modeling.tuning import select_statistical
+
+            params, report = select_statistical(training)
+            manifest.setdefault("search", {})[metric] = report
+        else:
+            params = fit(training)
         models[metric] = {"params": params, "observed_training_hours": int(training.count())}
         keys = cases.xs(metric, level="metric", drop_level=False).index
         predictions.append(predict(series, keys, params))
@@ -112,7 +137,7 @@ def evaluate(
         models=models,
         statsmodels_version=version("statsmodels"),
         order=[1, 0, 0],
-        seasonal_terms="UTC daily Fourier harmonics 1 and 2",
+        seasonal_terms="Daily harmonics 1 and 2, annual terms when year_sin1 is present",
         humidity_bounds_pct=[0, 100],
         fitted_until_exclusive_utc=validation.isoformat(),
     )

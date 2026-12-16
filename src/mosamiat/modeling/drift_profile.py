@@ -18,7 +18,10 @@ def build(evaluation: Path, features: Path):
     source = read_json(features / "manifest.json")
     if (
         digest(evaluation / "manifest.json") != MANIFEST
-        or source["source_manifest_sha256"] != manifest["provenance"]["source_manifest_sha256"]
+        or source["source_manifest_sha256"]
+        != manifest["provenance"].get(
+            "input_manifest_sha256", manifest["provenance"].get("source_manifest_sha256")
+        )
         or source["definitions"] != manifest["feature_definitions"]
         or digest(features / "features.csv") != source["sha256"]["features.csv"]
         or any(
@@ -49,8 +52,13 @@ def build(evaluation: Path, features: Path):
         group = cases[cases.metric == metric].set_index("target_at_utc").sort_index().asfreq("h")
         measure = "circular_mae_deg" if metric == "wind_direction_deg" else "rmse"
         if metric == "rain_probability":
-            model = "training_rain_frequency"
-            diff = manifest["rain_training_event_rate"] - group.actual
+            rain = scores[scores.metric == metric].set_index("model").brier
+            if rain.random_forest < rain.seasonal_naive:
+                model = "random_forest"
+                diff = group.random_forest - group.actual
+            else:
+                model = "training_rain_frequency"
+                diff = manifest["rain_training_event_rate"] - group.actual
         else:
             table = scores[scores.metric == metric].set_index("model")[measure]
             model = (
