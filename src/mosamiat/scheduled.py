@@ -273,6 +273,11 @@ def dispatch_reference(slot_id, expires_at, now):
     return reference
 
 
+def backup_reference(now):
+    """Most recent 00:27 or 12:27 UTC cron, even if GitHub starts hours late."""
+    return (now.tz_convert("UTC") - timedelta(minutes=27)).floor("12h")
+
+
 def hourly(project, city, work, retry, *, reference=None):
     ledger = ScheduledLedger(project.get_dataset_api(), city, work)
     trainer = partial(train_on_drift, project)
@@ -297,6 +302,9 @@ def hourly(project, city, work, retry, *, reference=None):
         ):
             print(f"{run_id}: forecast already verified")
             return
+        if expires_at is not None and pd.Timestamp.now(tz="UTC") >= expires_at:
+            print(f"::error::{run_id}: forecast hour expired without a verified forecast")
+            raise CollectionError("Cannot issue a new forecast for an expired hour")
         ledger.restore_source(run_id)
         ledger.log(run_id, "started", "scheduled retry" if replay else "scheduled forecast")
         try:
@@ -335,7 +343,7 @@ def hourly(project, city, work, retry, *, reference=None):
     expiry = reference + timedelta(hours=1)
     issue(current_id, reference, ledger.get(current_id) is not None, expires_at=expiry)
     if not explicit:
-        # Prioritize the current hour. A backup run can then recover one older checkpoint.
+        # A manual run without a slot can also recover one older checkpoint.
         pending = [run_id for run_id in ledger.interrupted() if run_id != current_id]
         if pending:
             run_id = pending[-1]
@@ -372,9 +380,12 @@ def main(argv=None):
     hourly_args.add_argument("--retry", metavar="RUN_ID")
     hourly_args.add_argument("--slot-id")
     hourly_args.add_argument("--expires-at")
+    modes.add_parser("backup")
     modes.add_parser("daily")
     args = parser.parse_args(argv)
     reference = None
+    if args.mode == "backup":
+        reference = backup_reference(pd.Timestamp.now(tz="UTC"))
     if args.mode == "hourly" and (args.slot_id is not None or args.expires_at is not None):
         if args.retry or not args.slot_id or not args.expires_at:
             parser.error("--slot-id and --expires-at must be supplied together without --retry")
@@ -395,6 +406,8 @@ def main(argv=None):
         with TemporaryDirectory() as tmp:
             if args.mode == "daily":
                 daily(project, city, Path(tmp), pd.Timestamp.now(tz="UTC").normalize())
+            elif args.mode == "backup":
+                hourly(project, city, Path(tmp), None, reference=reference)
             else:
                 hourly(project, city, Path(tmp), args.retry, reference=reference)
     except Exception as error:

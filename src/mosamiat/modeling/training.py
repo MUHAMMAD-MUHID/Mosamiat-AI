@@ -153,16 +153,16 @@ def historical_inputs(store, city, day, work):
     manifest["provenance"]["training_revision_sha256"] = hashlib.sha256(
         "".join(manifest_keys).encode()
     ).hexdigest()
-    write_json(work / "training_revision_keys.json", manifest_keys)
     return (
         dataset,
         rain_path,
         TrainingData(reference, features, rain, cases, manifest, digest(rain_path)),
+        manifest_keys,
     )
 
 
 def train(store, city, day, work, output):
-    dataset, labels, data = historical_inputs(store, city, day, work)
+    dataset, labels, data, revision_ids = historical_inputs(store, city, day, work)
     output.mkdir(parents=True)
     results = {}
     for family, evaluator in TRAINERS.items():
@@ -189,8 +189,10 @@ def train(store, city, day, work, output):
         )
     complete = all(record["status"] == "complete" for record in results.values())
     if complete:
+        print("Comparing trained models on shared evaluation cases", flush=True)
         compare(*(output / family for family in TRAINERS), output / "comparison")
     # Retain the readback snapshot for reproducible validation and inference checks.
+    print(f"Saving training checkpoint for {len(revision_ids)} hourly revisions", flush=True)
     issue = pd.Timestamp(data.manifest["validation_start_utc"])
     data.reference.values.to_csv(output / "inference_history.csv")
     statuses = {family: result["status"] for family, result in results.items()}
@@ -200,7 +202,7 @@ def train(store, city, day, work, output):
         {
             "status": "complete" if complete else "incomplete",
             "families": results,
-            "training_revision_keys": read_json(work / "training_revision_keys.json"),
+            "training_revision_keys": revision_ids,
             "sha256": members,
             "timezone": city.timezone,
             "probe_issue_utc": issue.isoformat(),

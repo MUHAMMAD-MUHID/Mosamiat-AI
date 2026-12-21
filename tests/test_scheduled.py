@@ -1,14 +1,50 @@
+import hashlib
 import json
 import shutil
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
 from test_collect import CITY
 
 scheduled = pytest.importorskip("mosamiat.scheduled")
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_missing_kafka_brokers_retry_discovery_before_insert(monkeypatch, available):
+    from hsfs.core import kafka_engine
+    from hsfs.feature_group import FeatureGroup
+
+    from mosamiat import hopsworks_compat
+
+    group = Mock(
+        spec=FeatureGroup, feature_store_id=42, primary_key=["id"], event_time="at", run_id=Mock()
+    )
+    store = Mock()
+    store.get_or_create_feature_group.return_value = group
+    frame = pd.DataFrame({"id": ["row"], "run_id": ["test"]})
+    group.insert.return_value = (None, None)
+    group.select_all.return_value.filter.return_value.read.return_value = frame
+    broker = "broker.example:9092" if available else None
+    lookup = Mock(side_effect=[{}, {"bootstrap.servers": " "}, {"bootstrap.servers": broker}])
+    monkeypatch.setattr(kafka_engine, "get_kafka_config", lookup)
+    monkeypatch.setattr(hopsworks_compat.time, "sleep", Mock())
+    args = (store, frame, "history", "id", "at", [], "test")
+    if available:
+        scheduled._write_verified(*args)
+        group.insert.assert_called_once()
+        assert group.insert.call_args.kwargs["write_options"] == {
+            "kafka_producer_config": {"bootstrap.servers": broker}
+        }
+    else:
+        with pytest.raises(scheduled.CollectionError, match="Kafka brokers"):
+            scheduled._write_verified(*args)
+        group.insert.assert_not_called()
+    assert [call.args for call in lookup.call_args_list] == [(42,)] * 3
 
 
 def test_materialization_polls_original_job_and_bounds_wait(monkeypatch):
@@ -251,6 +287,66 @@ def test_native_backup_skips_forecast_verified_before_bulletin_failure(tmp_path,
     graph.invoke.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "started,slot",
+    [
+        ("2026-12-21T05:58Z", "2026-12-21T00Z"),
+        ("2026-12-20T17:26Z", "2026-12-20T12Z"),
+        ("2027-01-01T00:15Z", "2026-12-31T12Z"),
+        ("2027-01-01T12:27Z", "2027-01-01T12Z"),
+    ],
+)
+def test_backup_targets_latest_due_slot(started, slot):
+    assert scheduled.backup_reference(pd.Timestamp(started)) == pd.Timestamp(slot)
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_delayed_backup_never_creates_an_off_schedule_forecast(tmp_path, monkeypatch, verified):
+    api = DatasetFiles(tmp_path / "remote")
+    project = Mock()
+    project.get_dataset_api.return_value = api
+    ledger = scheduled.ScheduledLedger(api, CITY, tmp_path)
+    graph = Mock()
+    monkeypatch.setattr(scheduled, "build_graph", Mock(return_value=graph))
+    now = pd.Timestamp("2026-12-21T05:58Z")
+    monkeypatch.setattr(
+        scheduled.pd, "Timestamp", Mock(wraps=pd.Timestamp, now=Mock(return_value=now))
+    )
+    slot = scheduled.backup_reference(now)
+    if verified:
+        ledger.log(
+            "islamabad_20261221T00Z", "forecast_completed", "192 remote forecast rows matched"
+        )
+        ledger.save()
+        scheduled.hourly(project, CITY, tmp_path, None, reference=slot)
+    else:
+        with pytest.raises(scheduled.CollectionError, match="expired"):
+            scheduled.hourly(project, CITY, tmp_path, None, reference=slot)
+    graph.invoke.assert_not_called()
+    assert list(ledger.checkpoints.names()) == ledger.versions
+
+
+def test_on_time_backup_can_issue_missing_forecast(tmp_path, monkeypatch):
+    project = Mock()
+    project.get_dataset_api.return_value = DatasetFiles(tmp_path / "remote")
+    now = pd.Timestamp("2026-12-20T12:28Z")
+    monkeypatch.setattr(
+        scheduled.pd, "Timestamp", Mock(wraps=pd.Timestamp, now=Mock(return_value=now))
+    )
+    graph = Mock()
+    graph.invoke.return_value = {"payload": {"forecasts": [{}] * 192}}
+    monkeypatch.setattr(scheduled, "build_graph", Mock(return_value=graph))
+    scheduled.hourly(project, CITY, tmp_path, None, reference=scheduled.backup_reference(now))
+    graph.invoke.assert_called_once_with(
+        {
+            "run_id": "islamabad_20261220T12Z",
+            "reference_at_utc": "2026-12-20T12:00:00+00:00",
+            "expires_at": "2026-12-20T13:00:00+00:00",
+            "retry": False,
+        }
+    )
+
+
 def test_expired_explicit_dispatch_cannot_connect_or_forecast_next_hour(monkeypatch):
     now = pd.Timestamp("2026-12-10T08:00Z")
     monkeypatch.setattr(
@@ -280,6 +376,51 @@ def test_training_dates_reserve_18_months_for_fitting_and_recent_holdouts():
     assert _training_dates(day) == tuple(
         pd.Timestamp(day, tz="UTC")
         for day in ("2025-04-30", "2026-10-30", "2026-11-13", "2026-11-26")
+    )
+
+
+def test_training_round_trip_keeps_revisions_in_verified_hour_order(tmp_path, monkeypatch):
+    from mosamiat.backfill import METRICS, write_json
+    from mosamiat.modeling import forest, lstm, training
+    from mosamiat.reference import ReferenceDataset
+
+    hours = pd.date_range("2026-09-01", periods=288, freq="h", tz="UTC")
+    rng = np.random.default_rng(17)
+    values = pd.DataFrame(
+        rng.uniform(1, 10, (len(hours), len(METRICS))), columns=list(METRICS), index=hours
+    )
+    values["rain_probability"] = np.nan
+    rain = pd.Series((hours.hour % 5 == 0).astype(float), index=hours)
+    source = tmp_path / "source"
+    source.mkdir()
+    write_json(source / "manifest.json", {})
+    write_json(source / "rain.json", {})
+    reference = ReferenceDataset(pd.DataFrame(), values, (), hours)
+    dates = (hours[0], hours[192], hours[240], hours[-1].normalize())
+    monkeypatch.setattr(training, "_training_dates", lambda day: dates)
+    monkeypatch.setattr(training, "archive", lambda *args: (source, source / "rain.json"))
+    monkeypatch.setattr(training, "load_reference", lambda *args: reference)
+    monkeypatch.setattr(training, "events", lambda *args: rain)
+    readback = Mock(side_effect=lambda store, frame, *a, **kw: frame.iloc[::-1])
+    monkeypatch.setattr(training, "_write_verified", readback)
+    monkeypatch.setitem(forest.PARAMETERS, "n_estimators", 2)
+    monkeypatch.setattr(lstm, "fit", partial(lstm.fit, settings=lstm.Settings(max_epochs=1)))
+    output = tmp_path / "evaluation"
+    sha = training.train(None, CITY, hours[-1] + pd.Timedelta(days=6), tmp_path, output)
+    archive = tmp_path / "training.zip"
+    scheduled.pack_training(output, archive)
+    restored = tmp_path / "restored"
+    scheduled.unpack(archive, scheduled.ARTIFACTS, restored, subset=True)
+    assert scheduled.verify_training(restored) == sha
+    result = scheduled.read_json(restored / "manifest.json")
+    assert result["status"] == "complete", result["families"]
+    keys = readback.call_args.args[1].training_row_id.tolist()
+    assert len(keys) == len(hours)
+    assert result["training_revision_keys"] == keys
+    comparison = scheduled.read_json(restored / "comparison/manifest.json")
+    assert (
+        comparison["provenance"]["training_revision_sha256"]
+        == hashlib.sha256("".join(keys).encode()).hexdigest()
     )
 
 

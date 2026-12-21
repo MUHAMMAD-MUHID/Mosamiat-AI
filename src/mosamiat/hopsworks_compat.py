@@ -1,9 +1,33 @@
 """Reuse authenticated project PEM files with the Hopsworks 4.8 Python client."""
 
 import os
+import time
 from functools import partial
 from pathlib import Path
 from posixpath import normpath
+
+from mosamiat.collect import CollectionError
+
+
+def kafka_write_options(group):
+    """Use one nonempty project broker list for the SDK's producer and offset reader."""
+    from hsfs.core.kafka_engine import get_kafka_config
+    from hsfs.feature_group import FeatureGroup
+
+    if not isinstance(group, FeatureGroup):
+        return {}
+    # Hopsworks 4.8 looks up the connector separately for each client. A transient
+    # empty response leaves librdkafka with no bootstrap.servers. Retry discovery
+    # before insert, never an upload whose delivery state is unknown.
+    for delay in (0, 2, 5):
+        if delay:
+            print(f"::warning::No Kafka brokers returned. Retrying discovery in {delay}s")
+            time.sleep(delay)
+        brokers = get_kafka_config(group.feature_store_id).get("bootstrap.servers")
+        if isinstance(brokers, str) and brokers.strip():
+            return {"kafka_producer_config": {"bootstrap.servers": brokers}}
+    print("::error::Hopsworks returned no Kafka brokers after 3 attempts. No rows sent.")
+    raise CollectionError("Missing Hopsworks Kafka brokers")
 
 
 def list_project_files(api, folder, *, offset, limit):

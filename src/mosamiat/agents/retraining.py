@@ -114,7 +114,7 @@ def run_drift(
             result["training_status"] = "failed"
             detail = f"{request}: {type(error).__name__}"
             ledger.log(payload["run_id"], "retraining_failed", detail)
-            print(f"{payload['run_id']}: retraining failed ({detail})", file=sys.stderr)
+            print(f"::warning::{payload['run_id']}: retraining failed ({detail})", file=sys.stderr)
     if defer_publication:
         return result
     publish_drift(store, result)

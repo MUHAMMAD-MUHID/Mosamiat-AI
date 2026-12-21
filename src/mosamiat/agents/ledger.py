@@ -11,6 +11,7 @@ import pandas as pd
 from mosamiat.agents.alerts import RULE_VERSION, forecast_hours, new_episodes
 from mosamiat.agents.weather_report import add_groq_summary, render
 from mosamiat.collect import CollectionError
+from mosamiat.hopsworks_compat import kafka_write_options
 
 HOURLY_GROUPS = {
     "mosamiat_agent_audit",
@@ -351,6 +352,7 @@ def _write_verified(
         group.insert,
         pending,
         operation="upsert",
+        write_options=kafka_write_options(group),
         wait=False,
     )
     if job is not None:
