@@ -290,9 +290,9 @@ def test_native_backup_skips_forecast_verified_before_bulletin_failure(tmp_path,
 @pytest.mark.parametrize(
     "started,slot",
     [
-        ("2026-12-21T05:58Z", "2026-12-21T00Z"),
-        ("2026-12-20T17:26Z", "2026-12-20T12Z"),
-        ("2027-01-01T00:15Z", "2026-12-31T12Z"),
+        ("2026-12-21T05:58Z", "2026-12-21T05Z"),
+        ("2026-12-20T17:26Z", "2026-12-20T16Z"),
+        ("2027-01-01T00:15Z", "2026-12-31T23Z"),
         ("2027-01-01T12:27Z", "2027-01-01T12Z"),
     ],
 )
@@ -308,7 +308,7 @@ def test_delayed_backup_never_creates_an_off_schedule_forecast(tmp_path, monkeyp
     ledger = scheduled.ScheduledLedger(api, CITY, tmp_path)
     graph = Mock()
     monkeypatch.setattr(scheduled, "build_graph", Mock(return_value=graph))
-    now = pd.Timestamp("2026-12-21T05:58Z")
+    now = pd.Timestamp("2026-12-21T01:05Z")
     monkeypatch.setattr(
         scheduled.pd, "Timestamp", Mock(wraps=pd.Timestamp, now=Mock(return_value=now))
     )
