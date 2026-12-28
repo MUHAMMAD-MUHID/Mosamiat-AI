@@ -274,8 +274,8 @@ def dispatch_reference(slot_id, expires_at, now):
 
 
 def backup_reference(now):
-    """Most recent 00:27 or 12:27 UTC cron, even if GitHub starts hours late."""
-    return (now.tz_convert("UTC") - timedelta(minutes=27)).floor("12h")
+    """Return the UTC forecast hour for the most recent minute-27 backup."""
+    return (now.tz_convert("UTC") - timedelta(minutes=27)).floor("h")
 
 
 def hourly(project, city, work, retry, *, reference=None):
